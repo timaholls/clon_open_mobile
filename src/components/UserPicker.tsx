@@ -1,0 +1,65 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Avatar } from '@/components/ui';
+import { api } from '@/lib/api';
+import { useColors } from '@/lib/theme';
+import type { UserShort } from '@/lib/types';
+
+/** Список сотрудников с поиском и галочками. exclude — уже участники. */
+export function UserList({ selected, onToggle, exclude }: { selected: Set<number>; onToggle: (u: UserShort) => void; exclude?: Set<number> }) {
+  const c = useColors();
+  const [users, setUsers] = useState<UserShort[] | null>(null);
+  const [q, setQ] = useState('');
+
+  useEffect(() => {
+    api<{ users: UserShort[] }>('/messenger/api/all-users/')
+      .then((r) => setUsers(r.users.sort((a, b) => a.full_name.localeCompare(b.full_name, 'ru'))))
+      .catch(() => setUsers([]));
+  }, []);
+
+  const list = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return (users ?? []).filter((u) => !exclude?.has(u.id) && (!s || `${u.full_name} ${u.username} ${u.department}`.toLowerCase().includes(s)));
+  }, [users, q, exclude]);
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={[styles.search, { backgroundColor: c.surface }]}>
+        <Ionicons name="search" size={18} color={c.textMuted} />
+        <TextInput value={q} onChangeText={setQ} placeholder="Поиск сотрудника" placeholderTextColor={c.textMuted} style={{ flex: 1, color: c.text, fontSize: 15 }} />
+      </View>
+      {!users ? (
+        <ActivityIndicator color={c.accent} style={{ margin: 24 }} />
+      ) : (
+        <FlatList
+          data={list}
+          keyExtractor={(u) => String(u.id)}
+          keyboardShouldPersistTaps="handled"
+          renderItem={({ item: u }) => {
+            const on = selected.has(u.id);
+            return (
+              <Pressable onPress={() => onToggle(u)} style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
+                <Avatar size={44} url={u.avatar_url} letter={u.avatar_letter} seed={u.id} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: c.text, fontWeight: '600' }} numberOfLines={1}>
+                    {u.full_name}
+                  </Text>
+                  <Text style={{ color: c.textMuted, fontSize: 13 }} numberOfLines={1}>
+                    {u.department}
+                  </Text>
+                </View>
+                <Ionicons name={on ? 'checkmark-circle' : 'ellipse-outline'} size={24} color={on ? c.accent : c.textMuted} />
+              </Pressable>
+            );
+          }}
+        />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  search: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 14, height: 44, borderRadius: 14 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
+});
