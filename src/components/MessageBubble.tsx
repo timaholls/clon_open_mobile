@@ -1,41 +1,175 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { memo } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { memo, useRef, useState, type ReactNode } from 'react';
+import { Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { KeyboardController } from 'react-native-keyboard-controller';
+import Animated, { FadeIn, runOnJS, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { LinkPreview } from '@/components/LinkPreview';
 import { AudioBubble } from '@/components/media';
+import { NetImage } from '@/components/NetImage';
+import type { Anchor } from '@/components/FocusMenu';
 import { absUrl } from '@/lib/api';
-import { timeOf } from '@/lib/format';
+import { albumLayout, emojiOnly } from '@/lib/compose';
+import { fmtDuration, timeOf } from '@/lib/format';
+import { openInternalLink, parseInternalLink } from '@/lib/links';
+import { useMessageFontScale } from '@/lib/settings';
 import { useColors } from '@/lib/theme';
 import type { Message } from '@/lib/types';
 
 type Props = {
   m: Message;
+  /** альбом (2–10 сообщений, m — первое): одна сетка, подпись и реакции первого, время последнего */
+  album?: Message[];
   showSender: boolean;
   highlighted?: boolean;
-  onLongPress: (m: Message) => void;
+  /** пришло после открытия чата — появляется плавно; история — без анимации */
+  animate?: boolean;
+  /** anchor — где строка на экране: меню (FocusMenu) ставит её копию в фокус на то же место */
+  onLongPress: (m: Message, anchor?: Anchor) => void;
   onOpenImage: (m: Message) => void;
   onOpenVideo: (m: Message) => void;
   onOpenFile: (m: Message) => void;
   onReplyPress: (id: number) => void;
   onReact: (m: Message, emoji: string) => void;
+  /** свайп влево по сообщению — ответить */
+  onSwipeReply?: (m: Message) => void;
+  /** крестик на отправляемом файле */
+  onCancelUpload?: (m: Message) => void;
+  /** режим выбора сообщений: нажатие по строке — отметить, остальные жесты выключены */
+  selecting?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (m: Message) => void;
+  /** ширина строки ленты, если она уже экрана (предпросмотр чата в меню) — по ней размер фото */
+  rowWidth?: number;
 };
 
-const URL_RE = /(https?:\/\/[^\s]+)/g;
+const SWIPE = 64;
 
-function LinkedText({ text, color, linkColor }: { text: string; color: string; linkColor: string }) {
-  const parts = text.split(URL_RE);
+const URL_RE = /(https?:\/\/[^\s]+)/g;
+// как на сервере (упоминания): @ник в начале текста или после пробела
+const MENTION_RE = /(@[A-Za-zА-Яа-яЁё0-9_.\-]{2,32})/;
+const firstUrl = (text: string) => /https?:\/\/[^\s]+/.exec(text)?.[0];
+
+/** Свои ссылки (приглашение, чат) — внутри приложения, остальные — в браузере. */
+const openLink = (url: string) => {
+  if (!openInternalLink(url)) Linking.openURL(url).catch(() => {});
+};
+
+/** Подсветка @упоминаний; «a@b.ru» — не упоминание (перед @ не пробел). */
+function withMentions(text: string, key: number, color: string) {
+  const parts = text.split(MENTION_RE);
+  if (parts.length === 1) return text;
+  return parts.map((p, i) =>
+    i % 2 && (!parts[i - 1] || /\s$/.test(parts[i - 1])) ? (
+      <Text key={`${key}-${i}`} style={{ color, fontWeight: '700' }}>
+        {p}
+      </Text>
+    ) : (
+      p
+    ),
+  );
+}
+
+// Пропорции по адресу оригинала: у старого сервера и у отправляемого файла width/height нет —
+// узнаём при загрузке и помним, чтобы при прокрутке назад пузырь сразу был нужного размера.
+const ratios = new Map<string, number>();
+
+/** GIF показываем оригиналом: его миниатюры — первый кадр в JPEG. */
+const isGif = (a?: { name?: string | null; url?: string | null } | null) => /\.gif($|\?)/i.test(a?.name || a?.url || '');
+
+/**
+ * Рамка фото (и кадра видео) как в Telegram — считается ДО загрузки, поэтому лента не прыгает:
+ * горизонтальное и квадратное — на всю ширину, вертикальное — до 360 в высоту. cover срезает
+ * только крайние пропорции (панорама, скриншот длинной страницы).
+ */
+function mediaBox(ratio: number, maxW: number) {
+  if (ratio >= 1) return { w: maxW, h: Math.max(120, Math.round(maxW / ratio)) };
+  const h = Math.min(Math.round(maxW / ratio), 360);
+  return { w: Math.min(maxW, Math.max(Math.round(h * ratio), 180)), h };
+}
+
+/** Размер шрифта эмодзи-сообщения по их числу (как в Telegram). */
+const BIG_EMOJI: Record<number, number> = { 1: 56, 2: 44, 3: 36 };
+
+/** Стикер — в квадрат 160 по своим пропорциям (размер с сервера; нет — квадрат). */
+function stickerBox(w?: number | null, h?: number | null) {
+  const r = w && h ? w / h : 1;
+  return r >= 1 ? { width: 160, height: Math.round(160 / r) } : { width: Math.round(160 * r), height: 160 };
+}
+
+/** Фото или кадр видео до краёв пузыря; скругление даёт сам пузырь. children — кнопка «play», время. */
+function ChatImage({ uris, w, h, onLoadRatio, onPress, onLongPress, children }: { uris: (string | null | undefined)[]; w: number; h: number; onLoadRatio: (r: number) => void; onPress: () => void; onLongPress: () => void; children?: ReactNode }) {
   return (
-    <Text style={{ color, fontSize: 16, lineHeight: 22 }} selectable={false}>
+    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={250}>
+      <NetImage
+        uris={uris}
+        style={{ width: w, height: h, backgroundColor: '#0003' }}
+        contentFit="cover"
+        transition={150}
+        // в памяти — повторное открытие чата без серой вспышки.
+        // recyclingKey нет: при подмене локального файла серверным он очищал бы картинку
+        cachePolicy="memory-disk"
+        onLoad={(e) => onLoadRatio(e.source.width / e.source.height)}
+      />
+      {children}
+    </Pressable>
+  );
+}
+
+// onLongPress у ссылки — иначе долгое нажатие на неё открывало адрес, а не меню сообщения
+function LinkedText({ text, color, linkColor, mentionColor, onLongPress }: { text: string; color: string; linkColor: string; mentionColor: string; onLongPress: () => void }) {
+  const parts = text.split(URL_RE);
+  const k = useMessageFontScale(); // «Оформление» → размер текста
+  return (
+    <Text style={{ color, fontSize: 16 * k, lineHeight: 22 * k }} selectable={false}>
       {parts.map((p, i) =>
         i % 2 ? (
-          <Text key={i} style={{ color: linkColor, textDecorationLine: 'underline' }} onPress={() => Linking.openURL(p)}>
+          <Text key={i} style={{ color: linkColor, textDecorationLine: 'underline' }} onPress={() => openLink(p)} onLongPress={onLongPress}>
             {p}
           </Text>
         ) : (
-          p
+          withMentions(p, i, mentionColor)
         ),
       )}
     </Text>
+  );
+}
+
+/**
+ * Свайп влево — ответить (как в Telegram; вправо от края на iOS — системный «назад»).
+ * Ловит только явный горизонтальный жест — вертикальная прокрутка ленты не страдает.
+ */
+function SwipeToReply({ enabled, onReply, color, align, children }: { enabled: boolean; onReply: () => void; color: string; align: 'flex-start' | 'flex-end'; children: React.ReactNode }) {
+  const x = useSharedValue(0);
+  const fired = useSharedValue(false);
+  const pan = Gesture.Pan()
+    .enabled(enabled)
+    .activeOffsetX([-16, 10_000])
+    .failOffsetY([-12, 12])
+    .onUpdate((e) => {
+      x.value = Math.max(-SWIPE - 16, Math.min(0, e.translationX));
+      if (!fired.value && x.value <= -SWIPE) {
+        fired.value = true;
+        runOnJS(onReply)();
+      }
+    })
+    .onEnd(() => {
+      fired.value = false;
+      x.value = withSpring(0, { damping: 20, stiffness: 260 });
+    });
+  const move = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
+  const icon = useAnimatedStyle(() => ({ opacity: Math.min(1, -x.value / SWIPE), transform: [{ scale: Math.min(1, 0.6 - x.value / SWIPE / 2.5) }] }));
+  return (
+    <GestureDetector gesture={pan}>
+      <View style={{ alignSelf: 'stretch', alignItems: align }}>
+        <Animated.View style={[styles.replyIcon, icon]} pointerEvents="none">
+          <Ionicons name="arrow-undo" size={18} color={color} />
+        </Animated.View>
+        {/* на всю ширину: проценты maxWidth у пузыря считаются от неё, как раньше от строки */}
+        <Animated.View style={[{ alignSelf: 'stretch', alignItems: align }, move]}>{children}</Animated.View>
+      </View>
+    </GestureDetector>
   );
 }
 
@@ -47,28 +181,152 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
   const fg = own ? c.bubbleOutText : c.text;
   const muted = own ? (c.bubbleOutText === '#ffffff' ? 'rgba(255,255,255,0.7)' : 'rgba(15,42,28,0.6)') : c.textMuted;
   const a = m.attachment;
-  const url = absUrl(a?.url);
-  const isMedia = !m.is_revoked && (a?.type === 'image' || a?.type === 'video') && !!url;
+  const url = absUrl(a?.url); // оригинал; в ленте — копия 1280 (preview_url), у неотправленного — локальный файл
+  const album = p.album && p.album.length > 1 ? p.album : null;
+  const sticker = !m.is_revoked && !!m.is_sticker && !!url;
+  const isMedia = !m.is_revoked && !sticker && (a?.type === 'image' || a?.type === 'video') && !!url;
+  // 1–3 эмодзи без вложения и цитаты — крупно и без пузыря, как в Telegram
+  const big = !m.is_revoked && !m.has_attachment && !m.reply_to ? emojiOnly(m.content) : 0;
+  const bare = sticker || big > 0;
+  // подпись альбома — у первого, но если его отменили до отправки, она ушла со следующим
+  const text = album ? (album.find((x) => x.content)?.content ?? '') : m.content;
+  const last = album ? album[album.length - 1] : m;
+  const sending = album ? album.some((x) => x.pending) : m.pending;
+  // Пропорции: сервер → запомненные при загрузке → квадрат. Состояние переживает подмену
+  // заглушки подтверждённым сообщением (ключ строки тот же) — рамка не меняется.
+  const { width: W } = useWindowDimensions();
+  const srvRatio = a?.width && a?.height ? a.width / a.height : 0;
+  const [seenRatio, setSeenRatio] = useState(() => ratios.get(url) ?? 0);
+  const learnRatio = (r: number) => {
+    if (srvRatio || !(r > 0)) return;
+    ratios.set(url, r); // и при совпадении: после подмены заглушки адрес новый, строка может перемонтироваться
+    if (Math.abs(r - (seenRatio || 1)) > 0.01) setSeenRatio(r);
+  };
+  // пузырь — не шире 82% строки (в режиме выбора её сужает кружок слева)
+  const maxW = Math.min(270, Math.floor(((p.rowWidth ?? W) - 24 - (p.selecting ? 32 : 0)) * 0.82));
+  const box = album ? { w: maxW, h: 0 } : mediaBox(srvRatio || seenRatio || 1, maxW);
   // неотправленное (id временный) — никаких действий, сервер его ещё не знает
-  const longPress = () => !m.pending && p.onLongPress(m);
-  const open = (fn: (m: Message) => void) => () => !m.pending && fn(m);
+  const rootRef = useRef<View>(null);
+  const longPress = async () => {
+    if (sending) return;
+    // Клавиатура открыта (поле ввода держит фокус и после отправки) — сначала убрать её, а мерить
+    // потом: меню закрывает клавиатуру само, лента опускается на её высоту, а меню оставалось
+    // висеть над прежним местом сообщения.
+    if (KeyboardController.isVisible()) await KeyboardController.dismiss();
+    // отклик даёт само меню (FocusMenu) — здесь только меряем строку, кадром позже: отступ ленты
+    // под клавиатуру к этому моменту уже применён
+    const node = rootRef.current as unknown as View | null;
+    if (!node) return p.onLongPress(m);
+    requestAnimationFrame(() => node.measureInWindow((x, y, width, height) => p.onLongPress(m, { x, y, width, height })));
+  };
+  const open = (fn: (m: Message) => void, x = m) => () => !x.pending && fn(x);
+  const linkText = m.is_revoked ? '' : text || (a?.type === 'link' ? a.url || '' : '');
+  const previewUrl = firstUrl(linkText);
+  // приглашения и ссылки на чаты открываются внутри приложения — превью сайта им не нужно;
+  // у фото с подписью его нет, как в Telegram: карточка (240) шире узкого пузыря
+  const showPreview = !!previewUrl && !parseInternalLink(previewUrl) && !isMedia;
 
+  // длительность видео — плашкой слева сверху, как в Telegram (сервер узнаёт её вместе с кадром)
+  const durationOf = (x: Message) =>
+    x.attachment?.type === 'video' && x.attachment.duration ? (
+      <View style={styles.duration} pointerEvents="none">
+        <Text style={styles.durationText}>{fmtDuration(x.attachment.duration)}</Text>
+      </View>
+    ) : null;
+  const duration = durationOf(m);
+  // фото/видео без подписи — время поверх снимка в тёмной плашке, как в Telegram; у стикера и крупных эмодзи — тоже
+  const onMedia = isMedia && !text && !showPreview && !(!album && m.pending && m.progress !== undefined);
+  const metaColor = onMedia || bare ? '#fff' : muted;
   const meta = (
-    <View style={styles.meta}>
-      {m.edited_at ? <Text style={[styles.metaText, { color: muted }]}>изм.</Text> : null}
-      <Text style={[styles.metaText, { color: muted }]}>{timeOf(m.created_at)}</Text>
+    // у стикера время — плашкой под ним, а не поверх: на стикерах внизу часто надпись
+    <View style={[styles.meta, onMedia && styles.metaOnMedia, (big > 0 || sticker) && styles.metaPill]}>
+      {m.edited_at ? <Text style={[styles.metaText, { color: metaColor }]}>изм.</Text> : null}
+      <Text style={[styles.metaText, { color: metaColor }]}>{timeOf(last.created_at)}</Text>
       {own ? (
-        m.pending ? (
-          <Ionicons name="time-outline" size={13} color={muted} />
+        sending ? (
+          <Ionicons name="time-outline" size={13} color={metaColor} />
         ) : (
-          <Ionicons name={m.is_read ? 'checkmark-done' : 'checkmark'} size={15} color={m.is_read ? (c.bubbleOutText === '#ffffff' ? '#bbf7d0' : c.accentFill) : muted} />
+          <Ionicons
+            name={last.is_read ? 'checkmark-done' : 'checkmark'}
+            size={15}
+            color={onMedia || bare ? '#fff' : last.is_read ? (c.bubbleOutText === '#ffffff' ? '#bbf7d0' : c.accentFill) : muted}
+          />
         )
       ) : null}
     </View>
   );
 
+  // цитата как в Telegram: тонированная плашка с полосой слева; цвет — 15% (hex-альфа 26).
+  // У стикера пузыря нет — плашка на цвете пузыря
+  const reply = m.reply_to ? (
+    <Pressable
+      onPress={() => p.onReplyPress(m.reply_to!.id)}
+      onLongPress={longPress}
+      delayLongPress={250}
+      style={[
+        styles.reply,
+        { borderLeftColor: own ? fg : c.accent, backgroundColor: (own ? fg : c.accent) + '26' },
+        isMedia && { marginHorizontal: 8, marginTop: 8 },
+        sticker && { backgroundColor: bg, maxWidth: 220, marginBottom: 4 },
+      ]}
+    >
+      <Text style={[styles.replyName, { color: own ? fg : c.accent }]} numberOfLines={1}>
+        {m.reply_to.sender_name}
+      </Text>
+      <Text style={[styles.replyText, { color: fg }]} numberOfLines={1}>
+        {m.reply_to.content}
+      </Text>
+    </Pressable>
+  ) : null;
+
+  // Альбом: ряды сетки по пропорциям (сервер → запомненные → квадрат), все ряды — во всю ширину пузыря.
+  const tiles = (() => {
+    if (!album) return null;
+    let k = 0;
+    const rows = albumLayout(
+      album.map((x) => {
+        const xa = x.attachment!;
+        return xa.width && xa.height ? xa.width / xa.height : (ratios.get(absUrl(xa.url)) ?? 1);
+      }),
+      maxW,
+    );
+    return rows.map((row) => row.map((size) => ({ size, x: album[k++] })));
+  })();
+
   return (
-    <View style={[styles.wrap, own ? styles.right : styles.left, p.highlighted && { backgroundColor: c.accent + '22' }]}>
+    <Animated.View
+      ref={rootRef}
+      collapsable={false}
+      entering={p.animate ? FadeIn.duration(220) : undefined}
+      style={[styles.wrap, (p.highlighted || p.selected) && { backgroundColor: c.accent + (p.selected ? '1a' : '22') }]}
+    >
+      {/* кружок слева у всех, как в Telegram; условный элемент перед контентом не пересоздаёт пузырь */}
+      {p.selecting ? (
+        <View style={[styles.check, p.selected ? { backgroundColor: c.accentFill, borderColor: c.accentFill } : { borderColor: c.textMuted }]}>
+          {p.selected ? <Ionicons name="checkmark" size={15} color="#fff" /> : null}
+        </View>
+      ) : null}
+      <View style={styles.content}>
+      <SwipeToReply enabled={!p.selecting && !!p.onSwipeReply && !sending && !m.is_revoked} onReply={() => p.onSwipeReply?.(m)} color={c.accent} align={own ? 'flex-end' : 'flex-start'}>
+      {bare ? (
+        // стикер и крупные эмодзи — без пузыря; нажатие ничего не открывает, долгое — меню
+        <Pressable onLongPress={longPress} delayLongPress={250} style={[{ alignItems: own ? 'flex-end' : 'flex-start' }, sending && { opacity: 0.75 }]}>
+          {sticker ? (
+            <>
+              {reply}
+              <View style={stickerBox(a!.width, a!.height)}>
+                <Image source={{ uri: url }} style={StyleSheet.absoluteFill} contentFit="contain" cachePolicy="memory-disk" />
+              </View>
+              {meta}
+            </>
+          ) : (
+            <>
+              <Text style={{ fontSize: BIG_EMOJI[big], lineHeight: BIG_EMOJI[big] * 1.2 }}>{m.content}</Text>
+              {meta}
+            </>
+          )}
+        </Pressable>
+      ) : (
       <Pressable
         onLongPress={longPress}
         delayLongPress={250}
@@ -76,45 +334,97 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
           styles.bubble,
           { backgroundColor: bg, borderColor: c.border },
           !own && styles.inBorder,
-          isMedia && { padding: 4 },
-          m.pending && { opacity: 0.75 },
+          // ширина пузыря = ширина снимка: подпись, имя и цитата переносятся внутри него
+          isMedia && [styles.mediaBubble, { width: box.w }],
+          sending && { opacity: 0.75 },
         ]}
       >
         {p.showSender && !own ? (
-          <Text style={[styles.sender, { color: c.accent }, isMedia && { margin: 6, marginBottom: 2 }]}>{m.sender_name}</Text>
+          <Text style={[styles.sender, { color: c.accent }, isMedia && { marginHorizontal: 12, marginTop: 8 }]} numberOfLines={1}>
+            {m.sender_name}
+          </Text>
         ) : null}
 
-        {m.reply_to ? (
-          <Pressable onPress={() => p.onReplyPress(m.reply_to!.id)} style={[styles.reply, { borderLeftColor: own ? fg : c.accent }, isMedia && { margin: 6 }]}>
-            <Text style={{ color: own ? fg : c.accent, fontWeight: '700', fontSize: 13 }} numberOfLines={1}>
-              {m.reply_to.sender_name}
-            </Text>
-            <Text style={{ color: muted, fontSize: 13 }} numberOfLines={1}>
-              {m.reply_to.content}
-            </Text>
-          </Pressable>
-        ) : null}
+        {reply}
 
         {m.is_revoked ? (
           <Text style={{ color: muted, fontStyle: 'italic' }}>Сообщение удалено</Text>
         ) : (
           <>
-            {a?.type === 'image' && url ? (
-              <Pressable onPress={open(p.onOpenImage)} onLongPress={longPress}>
-                <Image source={{ uri: url }} style={styles.media} contentFit="cover" transition={150} />
-              </Pressable>
+            {tiles ? (
+              // альбом: зазор 2 px, углы срезает сам пузырь
+              <View style={styles.albumGrid}>
+                {tiles.map((row, i) => (
+                  <View key={i} style={styles.albumRow}>
+                    {row.map(({ size, x }) => {
+                      const xa = x.attachment!;
+                      const video = xa.type === 'video';
+                      // у видео оригинал — не картинка; у неотправленного пробуем локальный файл (Android рисует кадр)
+                      // GIF — только оригинал: миниатюры сервер делает статичным JPEG, и анимация пропадала
+                      const uris = isGif(xa) ? [absUrl(xa.url)] : [absUrl(xa.preview_url), absUrl(xa.thumb_url), !video || x.pending ? absUrl(xa.url) : null];
+                      return (
+                        <ChatImage
+                          key={x.key ?? x.id}
+                          uris={uris}
+                          w={size.w}
+                          h={size.h}
+                          onLoadRatio={(r) => r > 0 && ratios.set(absUrl(xa.url), r)}
+                          onPress={open(video ? p.onOpenVideo : p.onOpenImage, x)}
+                          onLongPress={longPress}
+                        >
+                          {video ? (
+                            <View style={[styles.play, styles.playSmall]} pointerEvents="none">
+                              <Ionicons name="play" size={20} color="#fff" style={{ marginLeft: 2 }} />
+                            </View>
+                          ) : null}
+                          {durationOf(x)}
+                          {x.pending && x.progress !== undefined ? (
+                            // загрузка этого файла: проценты, крестик — отменить только его
+                            <Pressable onPress={() => p.onCancelUpload?.(x)} hitSlop={8} style={styles.tileProgress} accessibilityLabel="Отменить отправку">
+                              <Ionicons name="close" size={20} color="#fff" />
+                              <Text style={styles.tileProgressText}>{Math.round(x.progress * 100)}%</Text>
+                            </Pressable>
+                          ) : null}
+                        </ChatImage>
+                      );
+                    })}
+                  </View>
+                ))}
+                {onMedia ? meta : null}
+              </View>
             ) : null}
-            {a?.type === 'video' && url ? (
-              <Pressable onPress={open(p.onOpenVideo)} onLongPress={longPress} style={[styles.media, styles.video]}>
-                <Ionicons name="play-circle" size={56} color="#fff" />
-                <Text style={styles.videoName} numberOfLines={1}>
-                  {a.name}
-                </Text>
-              </Pressable>
+            {!album && a?.type === 'image' && url ? (
+              // 1280 — чётко на экране 3x; 480 и оригинал — запасные (старый сервер, ошибка)
+              <ChatImage uris={isGif(a) ? [url] : [absUrl(a.preview_url), absUrl(a.thumb_url), url]} w={box.w} h={box.h} onLoadRatio={learnRatio} onPress={open(p.onOpenImage)} onLongPress={longPress}>
+                {onMedia ? meta : null}
+              </ChatImage>
+            ) : null}
+            {!album && a?.type === 'video' && url ? (
+              a.preview_url || a.thumb_url ? (
+                <ChatImage uris={[absUrl(a.preview_url), absUrl(a.thumb_url)]} w={box.w} h={box.h} onLoadRatio={learnRatio} onPress={open(p.onOpenVideo)} onLongPress={longPress}>
+                  <View style={styles.play} pointerEvents="none">
+                    <Ionicons name="play" size={26} color="#fff" style={{ marginLeft: 3 }} />
+                  </View>
+                  {duration}
+                  {onMedia ? meta : null}
+                </ChatImage>
+              ) : (
+                // кадра нет (сервер без ffmpeg) — тёмная заглушка с именем файла
+                <Pressable onPress={open(p.onOpenVideo)} onLongPress={longPress} delayLongPress={250} style={{ width: box.w, height: box.h, backgroundColor: '#111' }}>
+                  <View style={styles.play} pointerEvents="none">
+                    <Ionicons name="play" size={26} color="#fff" style={{ marginLeft: 3 }} />
+                  </View>
+                  {duration}
+                  <Text style={styles.videoName} numberOfLines={1}>
+                    {a.name}
+                  </Text>
+                  {onMedia ? meta : null}
+                </Pressable>
+              )
             ) : null}
             {a?.type === 'audio' && url ? <AudioBubble url={url} color={own ? c.accentFill : c.accent} muted={muted} /> : null}
             {(a?.type === 'document' || a?.type === 'other') && url ? (
-              <Pressable onPress={open(p.onOpenFile)} onLongPress={longPress} style={styles.file}>
+              <Pressable onPress={open(p.onOpenFile)} onLongPress={longPress} delayLongPress={250} style={styles.file}>
                 <View style={[styles.fileIcon, { backgroundColor: c.accentFill }]}>
                   <Ionicons name="document-text" size={22} color="#fff" />
                 </View>
@@ -127,17 +437,32 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
               </Pressable>
             ) : null}
             {a?.type === 'checklist' ? <Text style={{ color: muted, fontStyle: 'italic' }}>Чек-лист — откройте на сайте</Text> : null}
-            {m.content ? (
-              <View style={isMedia ? { paddingHorizontal: 8, paddingTop: 6 } : undefined}>
-                <LinkedText text={m.content} color={fg} linkColor={own ? fg : c.accent} />
+            {text ? (
+              <View style={isMedia ? { paddingHorizontal: 12, paddingTop: 6 } : undefined}>
+                <LinkedText text={text} color={fg} linkColor={own ? fg : c.accent} mentionColor={own ? fg : c.accent} onLongPress={longPress} />
               </View>
             ) : a?.type === 'link' && a.url ? (
-              <LinkedText text={a.url} color={fg} linkColor={own ? fg : c.accent} />
+              <LinkedText text={a.url} color={fg} linkColor={own ? fg : c.accent} mentionColor={own ? fg : c.accent} onLongPress={longPress} />
             ) : null}
+            {showPreview ? <LinkPreview url={previewUrl!} color={fg} muted={muted} accent={own ? fg : c.accent} onLongPress={longPress} /> : null}
           </>
         )}
-        <View style={isMedia ? { paddingHorizontal: 8, paddingBottom: 4 } : undefined}>{meta}</View>
+        {!album && m.pending && m.progress !== undefined ? (
+          // загрузка файла: проценты и отмена
+          // у фото minWidth не нужен (и не влез бы в узкий вертикальный снимок): ширину задаёт снимок
+          <View style={[styles.upload, isMedia && { marginHorizontal: 12, minWidth: 0 }]}>
+            <View style={[styles.uploadTrack, { backgroundColor: muted }]}>
+              <View style={{ width: `${Math.round(m.progress * 100)}%`, height: '100%', backgroundColor: own ? fg : c.accent }} />
+            </View>
+            <Text style={{ color: muted, fontSize: 12, width: 36, textAlign: 'right' }}>{Math.round(m.progress * 100)}%</Text>
+            <Pressable onPress={() => p.onCancelUpload?.(m)} hitSlop={10} accessibilityLabel="Отменить отправку">
+              <Ionicons name="close-circle" size={20} color={muted} />
+            </Pressable>
+          </View>
+        ) : null}
+        {onMedia ? null : <View style={isMedia ? { paddingHorizontal: 12, paddingBottom: 6 } : undefined}>{meta}</View>}
       </Pressable>
+      )}
 
       {m.reactions?.length ? (
         <View style={[styles.reactions, own ? { justifyContent: 'flex-end' } : null]}>
@@ -153,7 +478,19 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
           ))}
         </View>
       ) : null}
-    </View>
+      </SwipeToReply>
+      </View>
+      {/* поверх всей строки: в режиме выбора нажатие только отмечает — без открытия фото, ссылок и меню */}
+      {p.selecting ? (
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={() => p.onToggleSelect?.(m)}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: !!p.selected }}
+          accessibilityLabel="Выбрать сообщение"
+        />
+      ) : null}
+    </Animated.View>
   );
 });
 
@@ -169,18 +506,43 @@ export function DaySeparator({ label }: { label: string }) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { paddingHorizontal: 12, paddingVertical: 2, borderRadius: 8 },
-  left: { alignItems: 'flex-start' },
-  right: { alignItems: 'flex-end' },
+  wrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 2, borderRadius: 8 },
+  content: { flex: 1 },
+  check: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
   bubble: { maxWidth: '82%', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18 },
   inBorder: { borderWidth: StyleSheet.hairlineWidth },
-  sender: { fontSize: 13, fontWeight: '700', marginBottom: 2 },
-  reply: { borderLeftWidth: 3, paddingLeft: 8, marginBottom: 6, maxWidth: 260 },
-  media: { width: 240, height: 240, borderRadius: 14 },
-  video: { backgroundColor: '#111', alignItems: 'center', justifyContent: 'center' },
-  videoName: { position: 'absolute', bottom: 8, left: 10, right: 10, color: '#fff', fontSize: 12 },
+  sender: { fontSize: 14.5, fontWeight: '700', marginBottom: 2 },
+  reply: { borderLeftWidth: 3, borderRadius: 6, paddingVertical: 5, paddingHorizontal: 8, marginBottom: 6 },
+  replyName: { fontSize: 14.5, fontWeight: '600', lineHeight: 19 },
+  replyText: { fontSize: 14.5, lineHeight: 19 },
+  // фото и видео до краёв: отступов нет, углы срезает сам пузырь
+  mediaBubble: { paddingHorizontal: 0, paddingVertical: 0, overflow: 'hidden' },
+  play: {
+    position: 'absolute', top: '50%', left: '50%', width: 52, height: 52, marginTop: -26, marginLeft: -26,
+    borderRadius: 26, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center',
+  },
+  videoName: { position: 'absolute', bottom: 10, left: 12, right: 80, color: '#fff', fontSize: 12 },
+  duration: { position: 'absolute', left: 8, top: 8, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.45)' },
+  durationText: { color: '#fff', fontSize: 12, fontVariant: ['tabular-nums'] },
+  // под крупными эмодзи — та же плашка, но в потоке, справа
+  metaPill: { alignSelf: 'flex-end', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.4)' },
+  albumGrid: { gap: 2 },
+  albumRow: { flexDirection: 'row', gap: 2 },
+  playSmall: { width: 40, height: 40, marginTop: -20, marginLeft: -20, borderRadius: 20 },
+  tileProgress: {
+    position: 'absolute', top: '50%', left: '50%', width: 52, height: 52, marginTop: -26, marginLeft: -26,
+    borderRadius: 26, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center',
+  },
+  tileProgressText: { color: '#fff', fontSize: 10, fontVariant: ['tabular-nums'] },
+  metaOnMedia: {
+    position: 'absolute', right: 8, bottom: 8, marginTop: 0, paddingHorizontal: 7, paddingVertical: 2,
+    borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.45)',
+  },
   file: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 200, maxWidth: 260 },
   fileIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  replyIcon: { position: 'absolute', right: 4, top: 0, bottom: 0, justifyContent: 'center' },
+  upload: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, minWidth: 180 },
+  uploadTrack: { flex: 1, height: 4, borderRadius: 2, overflow: 'hidden', opacity: 0.6 },
   meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: 2 },
   metaText: { fontSize: 11 },
   reactions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4, maxWidth: '82%' },

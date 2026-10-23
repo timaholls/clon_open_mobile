@@ -1,4 +1,4 @@
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { getSessionId } from './auth';
 import { getServer } from './settings';
 
@@ -112,7 +112,11 @@ class MessengerSocket {
     // Не Cookie: React Native на Android сам ставит первым Cookie из своего хранилища, а сервер
     // читает только первый. Ключ идёт своим заголовком, сервер подставляет его вместо кук
     // (MobileSessionHeaderMiddleware в chatgpt_app/mobile_client_auth.py).
-    const ws = new (WebSocket as any)(url, null, sid ? { headers: { 'X-ChatCom-Session': sid } } : undefined) as WebSocket;
+    // В браузере у WebSocket нет заголовков — сессионную куку он отправит сам.
+    const ws =
+      Platform.OS === 'web'
+        ? new WebSocket(url)
+        : (new (WebSocket as any)(url, null, sid ? { headers: { 'X-ChatCom-Session': sid } } : undefined) as WebSocket);
     this.ws = ws;
 
     ws.onopen = () => {
@@ -126,7 +130,9 @@ class MessengerSocket {
       this.emit({ type: '_status', online: true });
       this.pingTimer = setInterval(() => {
         if (Date.now() - this.lastPongAt > PONG_TIMEOUT) {
-          ws.close(); // мёртвый сокет: onclose переподключит
+          // мёртвый сокет — сразу новый: ws.close() на оборванном TCP (Android, OkHttp) до минуты
+          // ждёт ответного close-фрейма, и только потом onclose переподключил бы
+          this.reconnectNow();
           return;
         }
         this.send({ type: 'ping', timestamp: Date.now() });

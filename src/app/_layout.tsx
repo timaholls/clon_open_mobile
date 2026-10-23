@@ -1,14 +1,24 @@
 import * as Notifications from 'expo-notifications';
-import { router, Stack } from 'expo-router';
+import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
+import { Appearance, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AppLock } from '@/components/AppLock';
+import { CallHost } from '@/components/CallHost';
 import { Loading } from '@/components/ui';
 import { AuthProvider, useAuth } from '@/lib/auth';
-import { initChatsSync, loadChats, resetChats } from '@/lib/chats';
-import { chatIdFromNotification, registerPush } from '@/lib/push';
-import { SettingsProvider } from '@/lib/settings';
+import { openCallFromPush } from '@/lib/calls';
+import { hydrateChats, initChatsSync, loadChats, resetChats, useChatsSelector } from '@/lib/chats';
+import { setMonitoringUser, withMonitoring } from '@/lib/monitoring';
+import { go, openChat } from '@/lib/nav';
+import { loadOutbox, resetOutbox } from '@/lib/outbox';
+import { callIdFromNotification, chatIdFromNotification, handleNotificationAction, registerPush } from '@/lib/push';
+import { useIncomingLinks } from '@/lib/links';
+import '@/lib/webAlert';
+import { SettingsProvider, useSettings } from '@/lib/settings';
 import { useColors, useIsDark } from '@/lib/theme';
 import { socket } from '@/lib/ws';
 
@@ -16,30 +26,61 @@ function Root() {
   const { user, ready, sessionServer } = useAuth();
   const c = useColors();
   const dark = useIsDark();
+  const { theme, ready: settingsReady } = useSettings();
+
+  // Системные клавиатура, алерты и пикеры — в теме приложения, а не телефона.
+  useEffect(() => {
+    // ?. — в react-native-web у Appearance нет setColorScheme
+    if (settingsReady) Appearance.setColorScheme?.(theme === 'system' ? 'unspecified' : theme);
+  }, [theme, settingsReady]);
 
   // Сессия есть → сокет, синхронизация списка, пуши. Нет → всё гасим.
   useEffect(() => {
     if (!user || !ready) {
       socket.stop();
       resetChats();
+      resetOutbox();
       return;
     }
     socket.stop(); // смена сервера при том же id — сокет и список с нового адреса
     socket.start(user.id);
     const unsub = initChatsSync(user.id);
+    hydrateChats(); // прошлый список с диска — сразу, сеть догонит
     loadChats();
+    loadOutbox(); // неотправленное без сети в прошлый раз — уйдёт само
     registerPush();
     return () => {
       unsub();
     };
   }, [user?.id, sessionServer, ready]);
 
-  // Нажатие на уведомление — открыть чат (и при холодном старте тоже).
+  // Непрочитанные — на иконке приложения (iOS; на Android — если лаунчер умеет счётчики).
+  const unread = useChatsSelector((s) => s.chats.reduce((n, ch) => n + (ch.is_muted ? 0 : ch.unread_count), 0));
   useEffect(() => {
-    if (!user) return;
-    const open = (r: Notifications.NotificationResponse | null) => {
+    Notifications.setBadgeCountAsync(user ? unread : 0).catch(() => {});
+  }, [unread, user]);
+
+  useEffect(() => setMonitoringUser(user?.id ?? null), [user?.id]);
+  // ссылки-приглашения и ссылки на чат с сайта, открытые на телефоне, — внутри приложения
+  useIncomingLinks();
+
+  // Нажатие на уведомление — открыть чат или звонок (и при холодном старте тоже).
+  useEffect(() => {
+    // в браузере getLastNotificationResponse не реализован и бросает исключение
+    if (!user || Platform.OS === 'web') return;
+    const open = async (r: Notifications.NotificationResponse | null) => {
+      // «Ответить» / «Прочитано» прямо из уведомления — чат не открываем
+      if (r && user && (await handleNotificationAction(r, user.id))) {
+        Notifications.clearLastNotificationResponse();
+        return;
+      }
+      const callId = callIdFromNotification(r);
       const id = chatIdFromNotification(r);
-      if (id) router.push({ pathname: '/chat/[id]', params: { id: String(id) } });
+      const type = r?.notification.request.content.data?.type;
+      if (callId) openCallFromPush(callId); // ещё звонят — экран входящего, иначе история звонков
+      // «Пропущенный звонок» и «Конференция запланирована»: chat_id в них нет — на вкладку звонков
+      else if (type === 'call_missed' || type === 'conference') go('/calls');
+      else if (id) openChat(id);
       Notifications.clearLastNotificationResponse(); // иначе после перезахода откроется снова
     };
     open(Notifications.getLastNotificationResponse());
@@ -47,7 +88,8 @@ function Root() {
     return () => sub.remove();
   }, [user?.id]);
 
-  if (!ready) return <Loading />;
+  // Без сессии экран входа остаётся на месте при смене сервера — иначе стёрлись бы почта и пароль.
+  if (!ready && (user || !sessionServer)) return <Loading />;
 
   return (
     <>
@@ -56,7 +98,9 @@ function Root() {
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: c.bg },
-          animation: 'slide_from_right',
+          // системные переходы платформы: на iOS — родной «пуш» и свайп назад от края экрана
+          // (fullScreenGestureEnabled не ставим — он подменяет анимацию упрощённой)
+          animation: 'default',
         }}
       >
         <Stack.Protected guard={!!user}>
@@ -68,18 +112,29 @@ function Root() {
           <Stack.Screen name="folders" />
           <Stack.Screen name="profile" />
           <Stack.Screen name="notifications" />
+          <Stack.Screen name="appearance" />
+          <Stack.Screen name="archive" />
+          {/* звонок — снизу на весь экран и без свайпа назад: сбросить его можно только кнопкой */}
+          <Stack.Screen name="call" options={{ presentation: 'fullScreenModal', gestureEnabled: false, animation: 'slide_from_bottom' }} />
+          <Stack.Screen name="join" />
+          <Stack.Screen name="join-call" />
+          <Stack.Screen name="new-conference" options={{ presentation: 'modal' }} />
         </Stack.Protected>
         <Stack.Protected guard={!user}>
           <Stack.Screen name="login" />
         </Stack.Protected>
       </Stack>
+      {/* звонки: входящий поверх любого экрана; до AppLock — блокировка остаётся сверху */}
+      <CallHost />
+      <AppLock active={!!user} />
     </>
   );
 }
 
-export default function Layout() {
+function Layout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
+      <KeyboardProvider>
       <SafeAreaProvider>
         <SettingsProvider>
           <AuthProvider>
@@ -87,6 +142,9 @@ export default function Layout() {
           </AuthProvider>
         </SettingsProvider>
       </SafeAreaProvider>
+      </KeyboardProvider>
     </GestureHandlerRootView>
   );
 }
+
+export default withMonitoring(Layout);

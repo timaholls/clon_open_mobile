@@ -13,8 +13,8 @@
 5. **`user-chats` кэшируется на 10 с** и не сбрасывается на «прочитано» — для свежих счётчиков `nocache=1`.
 6. **Даты** — UTC `"2026-10-08T12:34:56.123456Z"`, пустая строка = нет. Исключения: списки вложений
    (`"dd.mm.YYYY"`), `last_seen` (человекочитаемая строка).
-7. **Сервер шлёт `group_member_added/removed`, `group_info_updated`, но у консьюмера нет обработчиков** —
-   сокет закрывается (баг сервера), клиент переподключается.
+7. `group_member_added/removed`, `group_info_updated` — у консьюмера есть обработчики (с 2026-10-08;
+   раньше сокет на них закрывался), клиент обновляет экран группы и список.
 
 ## Подпись (chatgpt_app/mobile_client_auth.py)
 
@@ -33,7 +33,8 @@ X-ChatCom-Signature: hex(HMAC_SHA256(MOBILE_APP_API_SECRET, "{client}:{ts}:{METH
 - `POST /api/login/` (JSON) `{email, password, captcha, captcha_id}` →
   `{user:{id,username,email}, token, expires_at, session_key}` + кука `sessionid` (30 дней).
   `session_key` (= значение куки `sessionid`) отдаётся только подписанному клиенту — его
-  шлём заголовком `X-ChatCom-Session` в рукопожатии WebSocket: в Expo Go сокет не берёт куки из хранилища fetch.
+  шлём заголовком `X-ChatCom-Session` в рукопожатии WebSocket (в Expo Go сокет не берёт куки из хранилища fetch)
+  и в загрузке файлов через XHR (нативный стек подменяет выставленный `Cookie`); в HTTP сервер берёт его только у подписанных запросов.
   Ошибки 400/401/403 `{error, require_captcha?, captcha_id?, captcha_image?}` — новую капчу показать.
 - `POST /logout/` → 302 (HTML). Перед ним — `fcm/unregister`.
 - `GET|POST /api/profile/` → `{id, username, email, full_name, departments[], avatar_letter, avatar_url}`;
@@ -43,16 +44,52 @@ X-ChatCom-Signature: hex(HMAC_SHA256(MOBILE_APP_API_SECRET, "{client}:{ts}:{METH
 
 **Message** (messenger/message_format.py):
 `{id, content, sender_id, sender_name, created_at, edited_at|null, is_own, is_read, has_attachment,
-attachment:{url,name,type}|null, reply_to:{id,sender_name,content}|null, is_revoked,
-reactions:[{emoji,count,includes_me}], read_by_users?}`.
+attachment:{url,name,type,thumb_url,preview_url,duration,width,height}|null, reply_to:{id,sender_name,content}|null, is_revoked,
+reactions:[{emoji,count,includes_me}], read_by_users?, album_id:string|null, is_sticker:bool}`.
+`album_id` — общий id фото/видео одной пачки (см. «Альбомы» ниже); `is_sticker: true` — вложение-стикер
+(`type: image`, `content: ''`, `preview_url: null` — показывать `url`, у PNG/WebP прозрачность). У отозванных
+`album_id: null, is_sticker: false`.
 `type`: `image|video|audio|document|other|link|checklist`. В событиях сокета добавлены
 `chat_id, chat_title, is_group`, а `is_own/is_read/includes_me` посчитаны **для отправителя**.
+У ссылки (`type: link`) `url` — первый адрес из текста, файла нет. В ответе `send-message` и в
+`new_message` у чистой ссылки (в тексте только URL) `content: ''` — рисовать по `attachment.url`;
+в истории у таких сообщений `content` = URL.
 
-**ChatItem** (`user-chats`): `{id, is_group, unread_count, is_pinned, is_muted, other_user?,
+**ChatItem** (`user-chats`): `{id, is_group, unread_count, is_pinned, is_muted, is_archived, other_user?,
 title?, avatar_letter?, last_message:{content,created_at,is_own,has_attachment,attachment,own_is_read?}|null,
-last_activity}`. У групп нет картинки-аватара, только буква.
+last_activity}`. У групп ещё `avatar_url`, `avatar_thumb_url` (картинка группы; пустые строки —
+нет, рисовать `avatar_letter`). Те же два поля у групп в `chat-data-by-id`, `folders/<id>/chats/`,
+`folders/<id>/available-chats/`, `search-users` (`chats[]`, где `is_group`), а в `group-members` —
+как `chat_avatar_url`, `chat_avatar_thumb_url`. Миниатюра — тот же `avatar-thumb`, адрес меняется
+с картинкой.
 
 **OtherUser**: `{id, name, username, department, avatar_letter, avatar_url, is_self, status:"Online"|"Offline", last_seen}`.
+
+У видео там же `duration` — секунды или `null` (у нового видео есть сразу в ответе
+`send-message`, у старых появляется после первого запроса миниатюры).
+У фото и видео в `attachment` и в списках вложений:
+
+- `thumb_url` — миниатюра 480 px для сетки «Медиа» (`GET /messenger/api/thumb/<подписанный
+  токен>/` → 302 на копию в S3, без входа);
+- `preview_url` — тот же адрес с `?s=1280`: копия 1280 px по длинной стороне (JPEG) для пузыря
+  в ленте. `null` у GIF (кадр без анимации) и у не-медиа — тогда показывать `url`;
+- `width`, `height` — размер оригинала в пикселях **как он показывается** (EXIF-поворот фото и
+  поворот видео уже учтены), чтобы сразу отвести под вложение место нужной формы. `null` — сервер
+  ещё не знает (старые сообщения; появляется после первого запроса миниатюры), тогда форму брать с
+  загруженной картинки. У старых фото, чья миниатюра была сделана раньше, это может быть размер
+  миниатюры — форма та же. У документов, ссылок и аудио — `null`.
+
+Оригинал `url` — только в полноэкранном просмотре. Адреса постоянные (подпись без метки
+времени) — кэшировать по URL можно. У видео миниатюра — кадр (~1 с); если кадр не получился
+(нет ffmpeg на сервере, битый файл) — **404**, рисовать заглушку. У фото при сбое — 302 на оригинал.
+Событие сокета `new_message` несёт то же полное вложение.
+
+Везде, где есть `avatar_url` (OtherUser, profile, all-users, участники групп, сообщения —
+всё, что собирает `user_avatar_fields`), рядом `avatar_thumb_url`: миниатюра 192 px
+(`GET /messenger/api/avatar-thumb/<токен>/` → 302 на JPEG в S3, `Cache-Control` 7 дней, без
+входа; при сбое — 302 на оригинал). Пустая строка — аватара нет. Адрес меняется вместе с
+аватаром, поэтому кэшировать по URL можно бессрочно. В списках брать её, `avatar_url` —
+для крупного просмотра.
 
 URL файлов — абсолютные S3 (публичные); без S3 — относительные `/media/...`.
 
@@ -60,13 +97,18 @@ URL файлов — абсолютные S3 (публичные); без S3 —
 
 | Метод и путь | Тело / query | Ответ |
 |---|---|---|
-| GET `user-chats/` | `limit`(40), `offset`, `nocache=1` | `{chats, total, has_more}` |
+| GET `user-chats/` | `limit`(40), `offset`, `nocache=1`, `archived=only\|exclude`, `sort=activity\|unread\|name` | `{chats, total, has_more}`; с `archived=exclude` ещё `archived_count` (чатов в архиве) и `archived_unread` (из них с непрочитанными) |
+| POST `chat/<chat_id>/archive/` | `{archived: bool}` (строго bool, иначе 400) | `{success, archived}`; 403 — не участник |
+| GET `stickers/` | — | `{packs:[{id,title,stickers:[{id,url,emoji,width,height}]}]}` — только включённые непустые наборы (наполняются в админке) |
+| GET `gifs/` | `q` (пусто — популярные), `pos` (= `next` прошлой страницы) | `{enabled, results:[{id, preview_url, width, height}], next:string\|null}`; без ключа Tenor на сервере `{enabled:false, results:[], next:null}` — кнопку GIF прятать. 24 за страницу, кэш 10 мин; сбой Tenor — пустые `results` |
 | GET `chat-data/<user_id>/` | `page`, `per_page` | создаёт личный чат при необходимости; `{chat:{id,is_group,other_user,messages[],is_pinned}, pagination:{has_more}}` |
 | GET `chat-data-by-id/<chat_id>/` | `page`, `per_page` | то же + у групп `title, members_count, avatar_letter, my_group_role` |
 | GET `chat-messages/<chat_id>/` | `per_page` | `{messages (по возрастанию), has_more}` — последние |
 | GET `load-older-messages/<chat_id>/` | `before_message_id`, `per_page` | `{messages, has_more}` |
 | GET `chat-messages/<chat_id>/search/` | `q` (≥2) | `{messages}` новые первыми, ≤80 |
-| POST `send-message/` | JSON `{receiver_id|chat_id, content, reply_to_message_id, forward_from_message_id}` или multipart с файлом `attachment` | `{message}` |
+| GET `search-messages/` | `q` (≥2, иначе пусто), `limit` (30, 1–50), `offset` | поиск по всем своим чатам (кроме скрытых через delete-chat), новые первыми: `{messages:[Message + chat_id, chat_title (группа) \| null, is_group, chat_other_user:{id,name,avatar_url,avatar_thumb_url} \| null], has_more}`. Без удалённых у всех и у себя |
+| GET `link-preview/` | `url` | `{url, title, description, image, site_name}` — недостающее пустыми строками. OpenGraph/Twitter/`<title>`; сервер качает ≤512 КБ за 4 с, только http/https, не во внутреннюю сеть; кэш 24 ч (неудача — 1 ч). Ссылка на картинку → `image` = она сама. 400 — пустой `url` |
+| POST `send-message/` | JSON `{receiver_id|chat_id, content, reply_to_message_id, forward_from_message_id, client_nonce?, album_id?, sticker_id?, gif_id?}` или multipart с файлом `attachment` (те же поля, кроме `sticker_id`/`gif_id`) | `{success, message}` — тот же Message, что в `new_message` (с `chat_id, chat_title, is_group`). `sticker_id` неизвестен/набор выключен — 400; `gif_id` без ключа Tenor — 400, не скачался — 502 |
 | POST `message/<id>/edit/` | `{content}` (свои, без вложения) | `{message}` |
 | POST `message/<id>/delete-for-me/` | — | `{success}` |
 | POST `message/<id>/delete-for-everyone/` | — (свои, в течение часа) | `{success}` |
@@ -85,7 +127,9 @@ URL файлов — абсолютные S3 (публичные); без S3 —
 | POST `set-member-role/<id>/` | `{user_id, role: admin|member}` (создатель) | `{role}` |
 | POST `leave-group/<id>/`, `destroy-group-for-everyone/<id>/` | — | `{success}` |
 | POST `update-group-info/<id>/` | `{title?, description?}` | `{title, description}` |
-| GET `chat-attachments/<user_id>/`, `group-chat-attachments/<chat_id>/` | — | `{attachments:[{id,url,name,type,created_at,sender_name}]}` (без аудио) |
+| POST `group-avatar/<id>/` | multipart: файл `avatar` (jpeg/png/webp/gif, ≤5 МБ) **или** поле `action=remove` (создатель/админ) | `{success, avatar_url, avatar_thumb_url}` (пусто — убрана); 400 — формат/размер, 403 — нет прав. Участникам уходит `group_info_updated` |
+| POST `join-group/` | `{token}` — параметр `t` из ссылки-приглашения | `{success, chat_id}`; 400 `{error:"Ссылка недействительна или устарела"}` |
+| GET `chat-attachments/<user_id>/`, `group-chat-attachments/<chat_id>/` | `?kind=media\|files\|links&limit=&offset=` (все необязательны) | `{attachments:[{id,url,thumb_url?,preview_url?,duration?,width?,height?,name,type,created_at,sender_name}]}` (без аудио, новые первыми); у группы без `kind` ещё `checklists[]`. `kind`: media = image+video, files = document+other, links = link. С `limit` (1–200, `offset` ≥ 0) — страница + `has_more:bool`, `total:int` (всего такого вида) |
 | POST `delete-chat/<id>/` | — | скрыть у себя (вернётся с новым сообщением) |
 | POST `delete-chat-history/<id>/` | — | очистить у себя |
 | GET `folders/`; POST `folders/create/`, `folders/<id>/update/` `{name}`, `folders/<id>/delete/` | | `{folders}` / `{folder}` |
@@ -93,7 +137,50 @@ URL файлов — абсолютные S3 (публичные); без S3 —
 | POST `fcm/register/` `{token, device_name}`, `fcm/unregister/` `{token}` | | register удаляет прочие токены пользователя |
 | GET\|POST `notification-settings/` | `{mobile, web_push, telegram, bitrix}` | `{settings}` |
 
-FCM-пуш: `notification{title,body}` + `data{chat_id, message_id, is_group, title, body}` (строки),
+Упоминания `@логин` в группе (и по WS, и через `send-message`) — отдельный Web Push упомянутому.
+
+**Альбомы.** Фото/видео пачки (до 10) шлются по очереди отдельными `send-message`, у всех один
+`album_id` (строка 8–32 символа `[A-Za-z0-9_-]`, генерирует клиент; кривой сервер молча игнорирует),
+подпись — в `content` **первого**. Клиент склеивает в один пузырь подряд идущие сообщения одного
+автора с одним `album_id`. Сайт показывает их по отдельности. Получателю `message_notification` по
+первому — как обычно, по остальным — с `muted: true` (без звука и баннера), Telegram и FCM-push —
+только по первому. Пересылка `album_id` исходного не переносит (можно передать свой).
+
+**Стикеры.** `send-message` JSON `{sticker_id, receiver_id|chat_id, reply_to_message_id?, client_nonce?}` —
+сообщение с файлом стикера (тот же объект хранилища, без копии), `is_sticker: true`, `content: ''`
+(присланный текст отбрасывается), `width/height` — размер стикера. Пересланный стикер остаётся
+стикером. В списки вложений (`chat-attachments`, «Медиа») стикеры не попадают. Превью в списке
+чатов, ответах и push — «Стикер».
+
+**GIF.** `send-message` JSON `{gif_id, receiver_id|chat_id, content?, …}` — сервер находит GIF в Tenor
+по id, качает (только `https://*.tenor.com`, ≤ 10 МБ) и сохраняет как обычное фото: `type: image`,
+имя `GIF.gif`, `width/height`, `preview_url: null` (показывать `url` — иначе пропадёт анимация),
+`is_sticker: false`. Превью — «GIF».
+
+**Архив.** Новое **входящее** достаёт чат из архива получателя, если чат у него не «без звука»
+(своё сообщение и сообщения в заглушённом чате — не достают), по HTTP и по WS. Без `archived` в
+`user-chats` архивные идут в общем списке (так берёт сайт); у каждого чата `is_archived`.
+`folders/<id>/chats/` тоже несёт `is_archived`. Закреп и «без звука» архив не трогает.
+
+**Сортировка `user-chats`:** закреплённые всегда первыми; дальше `activity` (по умолчанию) — по
+последнему сообщению, `unread` — сначала с непрочитанными (внутри по активности), `name` — по
+названию группы / имени собеседника («Избранное» — по этому слову), без учёта регистра. Порядок
+стабилен между страницами (`limit/offset`), кэш 10 с — свой на каждое сочетание параметров.
+
+**`client_nonce`** (необязательно, строка 8–64 символа `[A-Za-z0-9_-]`): если тот же пользователь
+уже отправил сообщение с этим nonce за последние 10 минут, сервер ничего не создаёт и не рассылает,
+а отвечает 200 тем же `{success, message}` для уже отправленного сообщения. Иначе — обычная
+отправка, nonce запоминается после сохранения. Очередь отправки генерирует один nonce на текстовое
+сообщение, хранит его в элементе очереди (переживает перезапуск) и шлёт тот же при каждом повторе.
+Невалидный nonce сервер игнорирует (обычная отправка, без защиты от дубля).
+
+`send-message` (как и отправка по сокету) сразу отмечает прочитанным тех, кто сейчас смотрит чат,
+и шлёт отправителю `message_read {chat_id, message_id}` — оно может прийти **раньше** HTTP-ответа.
+
+Эндпоинты папок с несуществующей/чужой папкой (или чатом в `add-chat`/`remove-chat`) — 404
+`{error}`. Чаты в `folders/<id>/chats/` и `available-chats/` несут `is_muted`, как в `user-chats`.
+
+FCM-пуш: `notification{title,body}` + `data{chat_id, message_id, is_group, title, body, category:"message"}` (строки),
 Android-канал `chatcom_messages`.
 
 ## WebSocket `wss://<host>/ws/messenger/<my_id>/`
@@ -107,11 +194,86 @@ Android-канал `chatcom_messages`.
 `ping {timestamp}` → `pong` (каждые ≤30 с — иначе пользователь «не в сети»).
 
 Сервер → клиент: `connection`, `chat_joined`, `pong`, `error`, `message_sent`,
-`new_message {message}` (только в комнате), `message_notification {message}` (если вы **не** в комнате
-этого чата), `typing {chat_id,user_id,user_name,typing}`, `message_read {chat_id, user_id? | message_id?}`,
+`new_message {message}` (только в комнате), `message_notification {message, muted?}` (если вы **не** в комнате
+этого чата; `muted: true` — чат у вас «без звука»: только обновить строку списка, без звука,
+вибрации и баннера; push по нему не приходит), `typing {chat_id,user_id,user_name,typing}`, `message_read {chat_id, user_id? | message_id?}`,
 `message_edited {chat_id,message_id,content,edited_at}`, `message_revoked {chat_id,message_id}`,
 `messages_timed_out {chat_id,message_ids}`, `message_reactions_updated {chat_id,message_id,reactions:[{emoji,count,reacted_user_ids}]}`,
-`new_chat_created`, `group_chat_destroyed {chat_id}`.
+`new_chat_created`, `group_chat_destroyed {chat_id}`,
+`group_info_updated {chat_id, title, description, avatar_url, avatar_thumb_url}`,
+`chat_typing {chat_id,user_id,user_name,typing}` — «печатает…» для списка чатов: приходит всем
+участникам чата, кроме печатающего, где бы они ни были (у открывших чат — вместе с `typing`),
+`presence {user_id, online, last_seen}` — всем подключённым при первом сокете пользователя
+(`online:true, last_seen:null`) и при закрытии последнего (`online:false`, `last_seen` — строка как в
+API: «N мин. назад», …, а сразу после выхода — «только что»). Своё событие не приходит.
 
-Событий «онлайн/офлайн» нет: статус — опросом (`status`/`last_seen` в списках и профилях;
-онлайн = активность за последние 5 минут).
+В `message_notification.message` (отправка по сокету) есть и `album_id`, `is_sticker`.
+
+Начальный статус — из `status`/`last_seen` в списках и профилях (онлайн = активность за последние
+5 минут, поэтому API ещё до 5 минут может считать «в сети» того, кто уже прислал `presence` offline —
+верить последнему событию).
+
+## Звонки и конференции LiveKit (`messenger/calls_api.py`)
+
+Звонки: медиа через сервер LiveKit (`@livekit/react-native` / `livekit-client`), сервер
+только выдаёт токен и ведёт состояние. Старых p2p-звонков (`ws/audio/`, `webrtc-config/`) больше нет.
+Все пути — `/messenger/api/calls/…`, подпись HMAC и `X-ChatCom-Session` как у остальных.
+Звонки не настроены (`LIVEKIT_URL/KEY/SECRET` пусты) → **503** `{error:"Звонки не настроены"}` на
+всём, кроме `config/`. Ошибки — `{error}` с кодом 400/403/404/409.
+
+**Объект `call`** (в ответах и событиях одинаковый; даты — UTC `…Z` или **`null`**, не пустая строка):
+`{id (uuid-строка), kind: direct|group|conference, title, chat_id|null, video, status, created_by:{id,name,avatar_thumb_url},
+participants:[{id,name,avatar_thumb_url,state,role: host|member}], my_state, created_at, started_at, ended_at,
+duration (сек, только у завершённого, иначе null), scheduled_at, join_url}` — `join_url` — абсолютная
+ссылка на страницу звонка на сайте (`/messenger/calls/<id>/`).
+`status`: `scheduled` (конференция на будущее) → `ringing` (личный вызов) → `active` → `ended | missed | declined | cancelled`.
+Участник `state`: `invited | joined | left | declined | missed`. `my_state` — моё (null, если я не участник).
+
+Ответ с токеном: `{call, token, url}` — `url` (wss сервера LiveKit) и `token` передать в
+`room.connect(url, token)`; identity в комнате = `String(user.id)`, name = ФИО,
+metadata = `{"avatar": avatar_thumb_url}` (относительный путь — дописать хост). Токен живёт 6 ч.
+
+- `GET config/` → `{enabled, url}` — показывать ли кнопки звонков.
+- `POST start/ {user_id | chat_id, video}` → `{call, token, url}`. `user_id` (или `chat_id` личного
+  чата) — личный: `ringing`, звонящий сразу входит в комнату и ждёт. Уже есть идущий/звонящий личный
+  звонок этой пары — отдаётся он (встречный вызов = ответ). Абонент в другом идущем звонке →
+  **409** `Абонент занят`. `chat_id` группы — групповой (`active`, звонят все участники группы);
+  в группе уже идёт звонок — присоединяет к нему.
+- `POST <id>/accept/` и `POST <id>/join/` — одно действие → `{call, token, url}`: ответить на вызов,
+  войти в групповой/конференцию, вернуться в идущий звонок после обрыва. В групповой может войти
+  любой участник группы. Чужой — 403, завершённый — 409.
+- `POST <id>/decline/`, `<id>/cancel/`, `<id>/leave/` — одно действие → `{call}`, смысл по состоянию:
+  приглашённый — отклонил (личный звонок от этого заканчивается `declined`, групповой — нет);
+  звонящий до ответа — `cancelled` (вызываемым — `missed`); в звонке — вышел (личный заканчивается
+  `ended`, групповой/конференция — когда в комнате никого не осталось). Повтор безопасен.
+- `POST <id>/end/` → `{call}` — завершить для всех (только организатор, иначе 403).
+- `GET <id>/` → `{call}`.
+- `GET history/?limit=30&offset=0` (limit ≤ 100) → `{calls:[call], has_more}` — новые сверху,
+  все звонки, где я участник (моя роль в нём — `my_state`: `missed` = пропущенный).
+- `GET conferences/` → `{conferences:[call]}` — `kind=conference`, `scheduled|active`, где я
+  организатор или приглашён (сначала начатые без даты, дальше по `scheduled_at`).
+- `POST conferences/ {title, user_ids:[int], scheduled_at?: ISO|null, video?: true}` → `{call}`:
+  `scheduled_at` в будущем — `scheduled` (приглашённым обычное уведомление, без звонилки), иначе
+  `active` (приглашённым звонит). Организатор — `role: host`, `my_state: invited`; в комнату входит
+  через `join/`. Первый вход в запланированную делает её `active` и звонит приглашённым.
+- `POST <id>/invite/ {user_ids}` → `{call}` — добавить людей в групповой/конференцию (в личный —
+  400); новым приходит `call_incoming` (в запланированную — уведомление).
+
+**События сокета мессенджера** (`ws/messenger/`, приходят на все устройства пользователя, `{type, call}`;
+`call.my_state` — уже ваш): `call_incoming` — вам звонят (звонящему не приходит);
+`call_updated` — любая смена состояния звонка, где вы участник; `call_ended` — звонок окончен.
+**Звонилку гасить**, когда пришло `call_updated`/`call_ended` этого звонка с `my_state !== 'invited'`
+или `status` не `ringing|active` (ответили/отклонили на другом устройстве, отменили, истекло).
+Вызов звонит `CALL_RING_TIMEOUT` (45 с): потом личный — `missed`, у приглашённых в групповой/конференцию
+`my_state` → `missed`, а звонок идёт дальше (войти можно `join/`).
+
+**FCM (Android):**
+- входящий: `notification {title: "Входящий звонок" | "Видеозвонок", body: "<имя> звонит вам" |
+  "<имя> звонит в «<группа>»" | название конференции}`, `android.priority=high`, `ttl` = время вызова,
+  канал **`chatcom_calls`**, тег **`call_<id>`**, `data {type:"call", call_id, kind, video:"1"|"0", caller_name, title, body}`;
+- пропущенный/отменённый: тем же тегом (заменяет звонилку в шторке) `{title:"Пропущенный звонок",
+  body:"<имя>"}`, канал `chatcom_messages`, `data {type:"call_missed", call_id, title, body}`;
+- ответили/отклонили на другом устройстве: тихий data-only `{type:"call_cancel", call_id}` — убрать
+  уведомление `call_<id>` и звонилку;
+- запланированная конференция: `{title:"Конференция запланирована", body:"«<название>» — дд.мм чч:мм"}`,
+  канал `chatcom_messages`, тег `call_<id>`, `data {type:"conference", call_id, title, body}`.

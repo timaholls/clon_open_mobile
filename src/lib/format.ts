@@ -63,4 +63,37 @@ export function presence(u?: { status?: string; last_seen?: string | null; is_se
   return /назад|^\d/.test(u.last_seen) ? `был(а) ${u.last_seen}` : u.last_seen.toLowerCase();
 }
 
+/** Русское склонение: plural(3, 'участник', 'участника', 'участников') → «3 участника». */
+export function plural(n: number, one: string, few: string, many: string) {
+  const d = n % 10;
+  const dd = n % 100;
+  const w = d === 1 && dd !== 11 ? one : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? few : many;
+  return `${n} ${w}`;
+}
+
+export const membersLabel = (n: number) => plural(n, 'участник', 'участника', 'участников');
+
 export const fmtDuration = (sec: number) => `${Math.floor(sec / 60)}:${pad(Math.floor(sec % 60))}`;
+
+/** «сегодня в 14:00», «завтра в 9:30», «23 октября в 14:00» — время конференции. */
+export function dayTime(s?: string | null) {
+  const d = parseDate(s);
+  if (!d) return '';
+  const now = new Date();
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const day = dayKey(d) === dayKey(now) ? 'сегодня' : dayKey(d) === dayKey(tomorrow) ? 'завтра' : dayLabel(d.toISOString()).toLowerCase();
+  return `${day} в ${timeOf(s)}`;
+}
+
+/** «ДД.ММ ЧЧ:ММ» (год — текущий, а если дата уже прошла — следующий); null — не разобрали. */
+export function parseWhen(s: string, now = new Date()): Date | null {
+  const m = /^\s*(\d{1,2})\.(\d{1,2})\s+(\d{1,2}):(\d{2})\s*$/.exec(s);
+  if (!m) return null;
+  const [d, mo, h, mi] = m.slice(1).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+  const at = new Date(now.getFullYear(), mo - 1, d, h, mi);
+  if (at.getDate() !== d) return null; // 31.02
+  if (at.getTime() < now.getTime() - 60_000) at.setFullYear(at.getFullYear() + 1);
+  return at;
+}

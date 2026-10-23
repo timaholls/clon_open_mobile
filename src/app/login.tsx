@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui';
 import { LoginError, fetchCaptcha, useAuth, type CaptchaChallenge } from '@/lib/auth';
 import { SERVERS, useSettings } from '@/lib/settings';
@@ -19,6 +21,12 @@ export default function Login() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPass, setShowPass] = useState(false);
+  // Отступ под клавиатуру — покадрово, как в чате: KeyboardAvoidingView на Android прыгает без анимации.
+  // Низ экрана SafeAreaView уже отступил на insets.bottom, его из высоты клавиатуры вычитаем.
+  const insets = useSafeAreaInsets();
+  // keyboard-controller: height — отрицательный сдвиг вверх на высоту клавиатуры
+  const { height: kbHeight } = useReanimatedKeyboardAnimation();
+  const kbPad = useAnimatedStyle(() => ({ paddingBottom: Math.max(-kbHeight.value - insets.bottom, 0) }));
 
   // Капча на сервере включена всегда (CAPTCHA_ENABLED), одноразовая, живёт 10 минут.
   const reloadCaptcha = () => {
@@ -30,6 +38,7 @@ export default function Login() {
   useEffect(reloadCaptcha, [server]);
 
   const submit = async () => {
+    if (busy) return; // «Войти» на клавиатуре обходит кнопку, которая уже заблокирована
     if (!email.trim() || !password || !answer.trim() || !captcha) {
       setError('Заполните почту, пароль и код с картинки');
       return;
@@ -53,7 +62,7 @@ export default function Login() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+      <Animated.View style={[{ flex: 1 }, kbPad]}>
         <ScrollView contentContainerStyle={styles.wrap} keyboardShouldPersistTaps="handled">
           <View style={[styles.logo, { backgroundColor: c.accentFill }]}>
             <Ionicons name="chatbubbles" size={34} color="#fff" />
@@ -133,7 +142,7 @@ export default function Login() {
           </View>
           <Text style={{ color: c.textMuted, fontSize: 12, textAlign: 'center', marginTop: 6 }}>{server.replace('https://', '')}</Text>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </Animated.View>
     </SafeAreaView>
   );
 }

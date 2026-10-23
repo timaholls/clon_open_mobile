@@ -10,14 +10,17 @@
       "supportsTablet": false,
       "bundleIdentifier": "ru.bytegate.chatcom",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Для записи голосовых сообщений",
+        "NSMicrophoneUsageDescription": "Для голосовых сообщений и звонков",
         "NSPhotoLibraryUsageDescription": "Для отправки фото и видео",
-        "NSCameraUsageDescription": "Для съёмки фото и видео"
+        "NSCameraUsageDescription": "Для съёмки фото и видео и для видеозвонков",
+        "UIBackgroundModes": [
+          "audio"
+        ]
       }
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#0B1410",
+        "backgroundColor": "#15803d",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -40,7 +43,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Для записи голосовых сообщений"
+          "microphonePermission": "Для голосовых сообщений и звонков"
         }
       ],
       "expo-video",
@@ -49,16 +52,41 @@
         "expo-notifications",
         {
           "color": "#22c55e",
-          "defaultChannel": "chatcom_messages"
+          "defaultChannel": "chatcom_messages",
+          "sounds": [
+            "./assets/sounds/ringtone.wav"
+          ]
         }
       ],
       [
         "expo-image-picker",
         {
           "photosPermission": "Для отправки фото и видео",
-          "cameraPermission": "Для съёмки фото и видео"
+          "cameraPermission": "Для съёмки фото и видео и для видеозвонков"
         }
-      ]
+      ],
+      "expo-font",
+      "@sentry/react-native",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 120,
+          "resizeMode": "contain",
+          "backgroundColor": "#f3f6f4",
+          "dark": {
+            "image": "./assets/splash-icon.png",
+            "backgroundColor": "#0d1411"
+          }
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Вход в ChatCom по Face ID"
+        }
+      ],
+      "@livekit/react-native-expo-plugin"
     ],
     "scheme": "chatcom",
     "experiments": {

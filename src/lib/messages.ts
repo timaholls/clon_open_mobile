@@ -1,4 +1,4 @@
-import { api } from './api';
+import { api, formFile } from './api';
 import { timeOf } from './format';
 import type { ChatItem, Message } from './types';
 
@@ -8,7 +8,8 @@ import type { ChatItem, Message } from './types';
  */
 export type Target = { chatId: number; isGroup: boolean; receiverId?: number };
 
-export const targetOfChat = (c: ChatItem, myId: number): Target => ({
+// Pick: подходит и строка списка, и ChatInfo открытого чата
+export const targetOfChat = (c: Pick<ChatItem, 'id' | 'is_group' | 'other_user'>, myId: number): Target => ({
   chatId: c.id,
   isGroup: c.is_group,
   receiverId: c.is_group ? undefined : c.other_user?.is_self ? myId : c.other_user?.id,
@@ -19,6 +20,10 @@ type SendOpts = {
   replyTo?: number | null;
   forwardFrom?: number | null;
   file?: { uri: string; name: string; mimeType: string };
+  /** client_nonce: повтор с тем же ключом сервер второй раз не сохраняет (ответ на первую попытку мог потеряться) */
+  nonce?: string;
+  /** общий id фото/видео одной пачки (альбом) — docs/API.md */
+  albumId?: string;
 };
 
 export async function sendMessage(t: Target, o: SendOpts): Promise<Message> {
@@ -29,7 +34,9 @@ export async function sendMessage(t: Target, o: SendOpts): Promise<Message> {
     Object.entries(addr).forEach(([k, v]) => form.append(k, String(v)));
     if (o.content) form.append('content', o.content);
     if (o.replyTo) form.append('reply_to_message_id', String(o.replyTo));
-    form.append('attachment', { uri: o.file.uri, name: o.file.name, type: o.file.mimeType } as any);
+    if (o.nonce) form.append('client_nonce', o.nonce);
+    if (o.albumId) form.append('album_id', o.albumId);
+    form.append('attachment', await formFile(o.file.uri, o.file.name, o.file.mimeType));
     r = await api('/messenger/api/send-message/', { form });
   } else {
     r = await api('/messenger/api/send-message/', {
@@ -38,6 +45,8 @@ export async function sendMessage(t: Target, o: SendOpts): Promise<Message> {
         content: o.content ?? '',
         reply_to_message_id: o.replyTo || null,
         forward_from_message_id: o.forwardFrom || null,
+        client_nonce: o.nonce, // undefined в JSON не попадёт
+        album_id: o.albumId, // пересылка альбома — новым альбомом
       },
     });
   }

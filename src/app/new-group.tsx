@@ -1,5 +1,5 @@
-import { router } from 'expo-router';
-import { useState } from 'react';
+import { router, useNavigation } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Alert, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, ScreenHeader } from '@/components/ui';
@@ -7,6 +7,7 @@ import { UserList } from '@/components/UserPicker';
 import { api } from '@/lib/api';
 import { loadChats } from '@/lib/chats';
 import { useColors } from '@/lib/theme';
+import type { UserShort } from '@/lib/types';
 
 export default function NewGroup() {
   const c = useColors();
@@ -14,13 +15,18 @@ export default function NewGroup() {
   const [description, setDescription] = useState('');
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
+  const navigation = useNavigation();
 
-  const toggle = (id: number) =>
-    setSelected((s) => {
-      const n = new Set(s);
-      n.has(id) ? n.delete(id) : n.add(id);
-      return n;
-    });
+  // постоянная ссылка: ввод названия не перерисовывает список сотрудников (UserList — memo)
+  const toggle = useCallback(
+    (u: UserShort) =>
+      setSelected((s) => {
+        const n = new Set(s);
+        n.has(u.id) ? n.delete(u.id) : n.add(u.id);
+        return n;
+      }),
+    [],
+  );
 
   const create = async () => {
     if (!title.trim()) return Alert.alert('Название группы', 'Введите название.');
@@ -29,7 +35,8 @@ export default function NewGroup() {
     try {
       const r = await api('/messenger/api/create-group/', { json: { title: title.trim(), description: description.trim(), participants: [...selected] } });
       loadChats();
-      router.replace({ pathname: '/chat/[id]', params: { id: String(r.chat.id) } });
+      // пока ждали ответа, окно могли закрыть — тогда replace заменил бы сами вкладки
+      if (navigation.isFocused()) router.replace({ pathname: '/chat/[id]', params: { id: String(r.chat.id) } });
     } catch (e: any) {
       Alert.alert('Группа не создана', e.message);
     } finally {
@@ -46,7 +53,7 @@ export default function NewGroup() {
         <TextInput style={input} value={description} onChangeText={setDescription} placeholder="Описание (необязательно)" placeholderTextColor={c.textMuted} />
         <Text style={{ color: c.textMuted, marginBottom: 8 }}>Участники{selected.size ? ` · ${selected.size}` : ''}</Text>
       </View>
-      <UserList selected={selected} onToggle={(u) => toggle(u.id)} />
+      <UserList selected={selected} onToggle={toggle} />
       <View style={{ padding: 16 }}>
         <Button title="Создать группу" onPress={create} loading={busy} disabled={!title.trim() || !selected.size} />
       </View>

@@ -2,13 +2,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import { View } from 'react-native';
 import type { IconName } from '@/components/ui';
-import { useChats } from '@/lib/chats';
+import { useChatsSelector } from '@/lib/chats';
 import { useColors } from '@/lib/theme';
 
 export default function TabsLayout() {
   const c = useColors();
-  const { chats } = useChats();
-  const unread = chats.reduce((n, ch) => n + (ch.is_muted ? 0 : ch.unread_count), 0);
+  // подписка на число, а не на весь список: вкладки не перерисовываются на каждое событие чатов
+  const unread = useChatsSelector((s) => s.chats.reduce((n, ch) => n + (ch.is_muted ? 0 : ch.unread_count), 0));
 
   const icon = (name: IconName) =>
     function TabIcon({ focused }: { focused: boolean }) {
@@ -32,6 +32,8 @@ export default function TabsLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
+        // без анимации: с 'shift' (RN Animated) на новой архитектуре впервые открытая вкладка
+        // оставалась пустой, пока её не переоткроешь
         tabBarActiveTintColor: c.text,
         tabBarInactiveTintColor: c.textMuted,
         tabBarStyle: { backgroundColor: c.surface, borderTopColor: c.border },

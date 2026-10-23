@@ -1,32 +1,52 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Avatar, Empty, IconButton, Loading } from '@/components/ui';
-import { api } from '@/lib/api';
+import { RowsSkeleton } from '@/components/Skeleton';
+import { Avatar, Empty, ErrorState, IconButton } from '@/components/ui';
+import { fetchUsers } from '@/components/UserPicker';
+import { useCached } from '@/lib/cache';
+import { startCall } from '@/lib/calls';
 import { openDm, openUser } from '@/lib/nav';
 import { useColors } from '@/lib/theme';
 import type { UserShort } from '@/lib/types';
 
+// memo: ввод в поиске не перерисовывает все строки
+const ContactRow = memo(function ContactRow({ u }: { u: UserShort }) {
+  const c = useColors();
+  return (
+    <Pressable onPress={() => openUser(u.id)} style={({ pressed }) => [styles.row, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}>
+      <Avatar size={46} url={u.avatar_url} thumb={u.avatar_thumb_url} letter={u.avatar_letter} seed={u.id} />
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: c.text, fontSize: 16, fontWeight: '600' }} numberOfLines={1}>
+          {u.full_name || u.username}
+        </Text>
+        <Text style={{ color: c.textMuted, fontSize: 13 }} numberOfLines={1}>
+          {u.department}
+        </Text>
+      </View>
+      <Pressable onPress={() => openDm(u.id)} hitSlop={10} accessibilityLabel={`Написать ${u.full_name}`}>
+        <Ionicons name="chatbubble-outline" size={22} color={c.accent} />
+      </Pressable>
+      {/* без сборки с LiveKit (Expo Go) startCall сам объяснит, что звонки недоступны */}
+      <Pressable
+        onPress={() => startCall({ user_id: u.id }, false, { name: u.full_name || u.username, avatar: u.avatar_thumb_url || u.avatar_url })}
+        hitSlop={10}
+        accessibilityLabel={`Позвонить ${u.full_name}`}
+      >
+        <Ionicons name="call-outline" size={22} color={c.accent} />
+      </Pressable>
+    </Pressable>
+  );
+});
+
 export default function Contacts() {
   const c = useColors();
-  const [users, setUsers] = useState<UserShort[] | null>(null);
-  const [error, setError] = useState('');
+  // тот же кэш, что у выбора участников; с диска — список виден сразу при следующем запуске
+  const { data: users, error, reload } = useCached('contacts', fetchUsers, true);
   const [q, setQ] = useState('');
   const [refreshing, setRefreshing] = useState(false);
-
-  const load = () =>
-    api<{ users: UserShort[] }>('/messenger/api/all-users/')
-      .then((r) => {
-        setUsers(r.users.sort((a, b) => a.full_name.localeCompare(b.full_name, 'ru')));
-        setError('');
-      })
-      .catch((e) => setError(e.message));
-
-  useEffect(() => {
-    load();
-  }, []);
 
   const list = useMemo(() => {
     const s = q.trim().toLowerCase().replace(/^@/, '');
@@ -38,7 +58,7 @@ export default function Contacts() {
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top']}>
       <View style={styles.titleRow}>
         <Text style={[styles.title, { color: c.text }]}>Контакты</Text>
-        <IconButton name="people-outline" label="Создать группу" onPress={() => router.push('/new-group')} />
+        <IconButton name="people-outline" label="Создать группу" onPress={() => router.navigate('/new-group')} />
       </View>
       <View style={[styles.search, { backgroundColor: c.surface }]}>
         <Ionicons name="search" size={18} color={c.textMuted} />
@@ -50,41 +70,31 @@ export default function Contacts() {
           style={{ flex: 1, color: c.text, fontSize: 15 }}
         />
       </View>
-      {!users && !error ? (
-        <Loading />
+      {!users ? (
+        error ? (
+          <ErrorState text={error} onRetry={reload} />
+        ) : (
+          <RowsSkeleton header count={10} avatar={46} rowStyle={styles.row} />
+        )
       ) : (
         <FlatList
           data={list}
           keyExtractor={(u) => String(u.id)}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           ListHeaderComponent={list.length ? <Text style={[styles.section, { color: c.textMuted }]}>СОТРУДНИКИ · {list.length}</Text> : null}
-          ListEmptyComponent={<Empty icon={error ? 'cloud-offline-outline' : 'people-outline'} title={error ? 'Не удалось загрузить' : 'Никого не нашли'} text={error} />}
+          ListEmptyComponent={<Empty icon="people-outline" title="Никого не нашли" />}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
               tintColor={c.accent}
               onRefresh={() => {
                 setRefreshing(true);
-                load().finally(() => setRefreshing(false));
+                reload().finally(() => setRefreshing(false));
               }}
             />
           }
-          renderItem={({ item: u }) => (
-            <Pressable onPress={() => openUser(u.id)} style={({ pressed }) => [styles.row, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}>
-              <Avatar size={46} url={u.avatar_url} letter={u.avatar_letter} seed={u.id} />
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: c.text, fontSize: 16, fontWeight: '600' }} numberOfLines={1}>
-                  {u.full_name || u.username}
-                </Text>
-                <Text style={{ color: c.textMuted, fontSize: 13 }} numberOfLines={1}>
-                  {u.department}
-                </Text>
-              </View>
-              <Pressable onPress={() => openDm(u.id)} hitSlop={10} accessibilityLabel={`Написать ${u.full_name}`}>
-                <Ionicons name="chatbubble-outline" size={22} color={c.accent} />
-              </Pressable>
-            </Pressable>
-          )}
+          renderItem={({ item }) => <ContactRow u={item} />}
         />
       )}
     </SafeAreaView>

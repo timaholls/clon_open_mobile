@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { useRef, type ComponentProps, type ReactNode } from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import Animated, { SlideInDown } from 'react-native-reanimated';
+import { NetImage } from '@/components/NetImage';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { ActivityIndicator, Keyboard, Modal, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { absUrl } from '@/lib/api';
 import { useColors } from '@/lib/theme';
@@ -13,6 +14,7 @@ const LETTER_BG = ['#1f6f4a', '#2563eb', '#9333ea', '#c2410c', '#0e7490', '#be18
 
 export function Avatar({
   url,
+  thumb,
   letter,
   size = 48,
   online,
@@ -20,6 +22,8 @@ export function Avatar({
   icon,
 }: {
   url?: string | null;
+  /** миниатюра 192 px с сервера (avatar_thumb_url) — в списках вместо оригинала до 5 МБ */
+  thumb?: string | null;
   letter?: string;
   size?: number;
   online?: boolean;
@@ -28,27 +32,40 @@ export function Avatar({
 }) {
   const c = useColors();
   const src = absUrl(url);
+  const placeholder = (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: icon ? c.accentFill : LETTER_BG[Math.abs(seed) % LETTER_BG.length],
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {icon ? (
+        <Ionicons name={icon} size={size * 0.45} color="#fff" />
+      ) : (
+        <Text style={{ color: '#fff', fontWeight: '700', fontSize: size * 0.4 }}>{(letter || '?').toUpperCase()}</Text>
+      )}
+    </View>
+  );
   return (
     <View style={{ width: size, height: size }}>
       {src ? (
-        <Image source={{ uri: src }} style={{ width: size, height: size, borderRadius: size / 2 }} contentFit="cover" />
+        // кэш в памяти: повторный показ без чтения с диска (без enforceEarlyResizing — на iOS
+        // неквадратное фото декодируется «вписанным» и под cover мылится)
+        // маленьким кружкам — миниатюра (оригинал как запасной), большим (профиль) — сразу оригинал;
+        // не загрузилось ни то ни другое (нет файла, нет сети) — буква, а не серая иконка
+        <NetImage
+          uris={size <= 96 ? [absUrl(thumb), src] : [src]}
+          style={{ width: size, height: size, borderRadius: size / 2 }}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          fallback={placeholder}
+        />
       ) : (
-        <View
-          style={{
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            backgroundColor: icon ? c.accentFill : LETTER_BG[Math.abs(seed) % LETTER_BG.length],
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          {icon ? (
-            <Ionicons name={icon} size={size * 0.45} color="#fff" />
-          ) : (
-            <Text style={{ color: '#fff', fontWeight: '700', fontSize: size * 0.4 }}>{(letter || '?').toUpperCase()}</Text>
-          )}
-        </View>
+        placeholder
       )}
       {online ? (
         <View
@@ -130,15 +147,24 @@ export function Sheet({
   // iOS не показывает Alert/пикер/другую Modal, пока эта закрывается — запускаем после onDismiss.
   const pending = useRef<(() => void) | null>(null);
   const run = (fn: () => void) => {
+    if (!visible) return; // при затухании видно прежнее содержимое — второе нажатие не подменяет действие
     onClose();
     if (Platform.OS === 'ios') pending.current = fn;
     else fn();
   };
+  // iOS рисует Modal до onDismiss, а вызывающие очищают содержимое вместе с закрытием —
+  // показываем последнее открытое, иначе шторка схлопывается во время затухания.
+  const [shown, setShown] = useState({ title, actions, children });
+  if (visible && (shown.title !== title || shown.actions !== actions || shown.children !== children)) setShown({ title, actions, children });
+  // прозрачная Modal на iOS не убирает клавиатуру — она закрыла бы низ шторки
+  useEffect(() => {
+    if (visible) Keyboard.dismiss();
+  }, [visible]);
   return (
     <Modal
       visible={visible}
       transparent
-      animationType="slide"
+      animationType="fade"
       onRequestClose={onClose}
       statusBarTranslucent
       onDismiss={() => {
@@ -147,12 +173,17 @@ export function Sheet({
         fn?.();
       }}
     >
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Закрыть" />
-      <View style={[styles.sheet, { backgroundColor: c.surface, paddingBottom: insets.bottom + 12 }]}>
+      {/* затемнение — под всей шторкой (и под скруглёнными углами), а не до её верхнего края */}
+      <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} onPress={onClose} accessibilityLabel="Закрыть" />
+      {/* затемнение проявляется, шторка выезжает пружиной без перелёта — как системные шторки */}
+      <Animated.View
+        entering={SlideInDown.springify(350).dampingRatio(1)}
+        style={[styles.sheet, { marginTop: 'auto', backgroundColor: c.surface, paddingBottom: insets.bottom + 12 }]}
+      >
         <View style={[styles.grabber, { backgroundColor: c.border }]} />
-        {title ? <Text style={[styles.sheetTitle, { color: c.text }]}>{title}</Text> : null}
-        {children}
-        {actions?.map((a) => (
+        {shown.title ? <Text style={[styles.sheetTitle, { color: c.text }]}>{shown.title}</Text> : null}
+        {shown.children}
+        {shown.actions?.map((a) => (
           <Pressable
             key={a.label}
             onPress={() => run(a.onPress)}
@@ -171,7 +202,7 @@ export function Sheet({
         >
           <Text style={{ color: c.text, fontWeight: '600', fontSize: 16 }}>Закрыть</Text>
         </Pressable>
-      </View>
+      </Animated.View>
     </Modal>
   );
 }
@@ -200,6 +231,25 @@ export function Empty({ icon, title, text, children }: { icon: IconName; title: 
       {text ? <Text style={{ color: c.textMuted, fontSize: 14, marginTop: 6, textAlign: 'center' }}>{text}</Text> : null}
       {children}
     </Center>
+  );
+}
+
+/** Ошибка загрузки с повтором — как экран «Чат не открылся». */
+export function ErrorState({ text, onRetry }: { text?: string; onRetry?: () => unknown }) {
+  const c = useColors();
+  return (
+    <Empty icon="cloud-offline-outline" title="Не удалось загрузить" text={text}>
+      {onRetry ? (
+        <Pressable
+          onPress={() => onRetry()}
+          hitSlop={8}
+          accessibilityRole="button"
+          style={({ pressed }) => ({ marginTop: 16, opacity: pressed ? 0.6 : 1 })}
+        >
+          <Text style={{ color: c.accent, fontWeight: '700' }}>Повторить</Text>
+        </Pressable>
+      ) : null}
+    </Empty>
   );
 }
 
@@ -272,7 +322,7 @@ export function Card({ children }: { children: ReactNode }) {
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)' },
+  backdrop: { backgroundColor: 'rgba(0,0,0,0.5)' },
   sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 16, paddingTop: 8 },
   grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 12 },
   sheetTitle: { fontSize: 22, fontWeight: '800', marginBottom: 8 },
@@ -291,7 +341,12 @@ export function ScreenHeader({ title, right, onBack }: { title: string; right?: 
   const c = useColors();
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10 }}>
-      <Pressable onPress={onBack ?? (() => router.back())} hitSlop={10} accessibilityLabel="Назад">
+      <Pressable
+        onPress={onBack ?? (() => router.back())}
+        hitSlop={10}
+        accessibilityLabel="Назад"
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
         <Ionicons name="chevron-back" size={26} color={c.text} />
       </Pressable>
       <Text style={{ flex: 1, color: c.text, fontSize: 18, fontWeight: '700' }} numberOfLines={1}>

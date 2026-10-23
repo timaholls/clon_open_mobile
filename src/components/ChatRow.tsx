@@ -1,8 +1,10 @@
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { memo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Avatar } from '@/components/ui';
-import { shortWhen } from '@/lib/format';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import { Avatar, type IconName } from '@/components/ui';
+import { plural, shortWhen } from '@/lib/format';
+import { tap } from '@/lib/hooks';
 import { useColors } from '@/lib/theme';
 import type { ChatItem } from '@/lib/types';
 
@@ -14,7 +16,8 @@ export function ChatAvatar({ chat, size = 52 }: { chat: ChatItem; size?: number 
   return (
     <Avatar
       size={size}
-      url={u?.avatar_url}
+      url={chat.is_group ? chat.avatar_url : u?.avatar_url}
+      thumb={chat.is_group ? chat.avatar_thumb_url : u?.avatar_thumb_url}
       letter={chat.is_group ? chat.avatar_letter : u?.avatar_letter}
       online={!chat.is_group && u?.status === 'Online'}
       seed={chat.id}
@@ -22,24 +25,87 @@ export function ChatAvatar({ chat, size = 52 }: { chat: ChatItem; size?: number 
   );
 }
 
+// Обработчики получают чат аргументом — тогда список передаёт одни и те же функции во все
+// строки, и memo не перерисовывает весь список на каждое новое сообщение.
+export type RowAction = 'read' | 'pin' | 'mute' | 'delete' | 'archive' | 'reply';
+
+/** Кнопка под строкой при свайпе — круглая цветная с подписью, как в Telegram. */
+function SwipeBtn({ icon, label, color, onPress }: { icon: IconName; label: string; color: string; onPress: () => void }) {
+  const c = useColors();
+  return (
+    <Pressable onPress={onPress} style={styles.swipeBtn} accessibilityLabel={label}>
+      <View style={[styles.swipeCircle, { backgroundColor: color }]}>
+        <Ionicons name={icon} size={22} color="#fff" />
+      </View>
+      <Text style={{ color: c.textMuted, fontSize: 11, marginTop: 4 }} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
 export const ChatRow = memo(function ChatRow({
   chat,
-  onPress,
-  onLongPress,
+  onOpen,
+  onMenu,
+  onAction,
+  archived,
 }: {
   chat: ChatItem;
-  onPress: () => void;
-  onLongPress: () => void;
+  onOpen: (chat: ChatItem) => void;
+  /** anchor не нужен: предпросмотр чата встаёт по центру */
+  onMenu: (chat: ChatItem) => void;
+  /** действия свайпом: вправо — прочитать/ответить/закрепить, влево — звук/архив/удалить */
+  onAction?: (chat: ChatItem, a: RowAction) => void;
+  /** строка на экране «Архив»: «Из архива» вместо «В архив» */
+  archived?: boolean;
 }) {
   const c = useColors();
   const m = chat.last_message;
   const unread = chat.unread_count > 0;
+  const act = (a: RowAction, close: () => void) => () => {
+    close();
+    onAction?.(chat, a);
+  };
   return (
+    <ReanimatedSwipeable
+      enabled={!!onAction}
+      friction={1.6}
+      overshootLeft={false}
+      overshootRight={false}
+      leftThreshold={50}
+      rightThreshold={50}
+      renderLeftActions={(_p, _t, sw) => (
+        <View style={styles.swipeRow}>
+          {unread ? <SwipeBtn icon="chatbubble" label="Прочитать" color="#6b7280" onPress={act('read', sw.close)} /> : null}
+          <SwipeBtn icon="arrow-undo" label="Ответить" color="#0e7490" onPress={act('reply', sw.close)} />
+          <SwipeBtn icon="pin" label={chat.is_pinned ? 'Открепить' : 'Закрепить'} color={c.accentFill} onPress={act('pin', sw.close)} />
+        </View>
+      )}
+      renderRightActions={(_p, _t, sw) => (
+        <View style={styles.swipeRow}>
+          <SwipeBtn
+            icon={chat.is_muted ? 'volume-high' : 'volume-mute'}
+            label={chat.is_muted ? 'Вкл. звук' : 'Без звука'}
+            color="#b45309"
+            onPress={act('mute', sw.close)}
+          />
+          <SwipeBtn icon="archive" label={(archived ?? chat.is_archived) ? 'Из архива' : 'В архив'} color="#4b5563" onPress={act('archive', sw.close)} />
+          <SwipeBtn icon="trash" label="Удалить" color="#b91c1c" onPress={act('delete', sw.close)} />
+        </View>
+      )}
+    >
     <Pressable
-      onPress={onPress}
-      onLongPress={onLongPress}
-      delayLongPress={300}
-      style={({ pressed }) => [styles.row, { borderBottomColor: c.border, backgroundColor: pressed ? c.surface2 : 'transparent' }]}
+      onPress={() => onOpen(chat)}
+      onLongPress={() => {
+        tap();
+        onMenu(chat);
+      }}
+      // подсветка не вспыхивает при прокрутке; удержание по-прежнему 300 мс (100 + 200)
+      unstable_pressDelay={100}
+      delayLongPress={200}
+      android_ripple={{ color: c.surface2 }}
+      style={({ pressed }) => [chatRowStyle, { borderBottomColor: c.border, backgroundColor: pressed && Platform.OS === 'ios' ? c.surface2 : c.bg }]}
     >
       <ChatAvatar chat={chat} />
       <View style={{ flex: 1, minWidth: 0 }}>
@@ -49,7 +115,6 @@ export const ChatRow = memo(function ChatRow({
             {chatTitle(chat)}
           </Text>
           {chat.is_muted ? <Ionicons name="volume-mute" size={14} color={c.textMuted} /> : null}
-          {chat.is_pinned ? <Ionicons name="pin" size={13} color={c.textMuted} /> : null}
           <Text style={{ color: unread ? c.accent : c.textMuted, fontSize: 12, marginLeft: 'auto' }}>
             {shortWhen(m?.created_at || chat.last_activity)}
           </Text>
@@ -58,24 +123,71 @@ export const ChatRow = memo(function ChatRow({
           {m?.is_own ? (
             <Ionicons name={m.own_is_read ? 'checkmark-done' : 'checkmark'} size={15} color={m.own_is_read ? c.accent : c.textMuted} />
           ) : null}
-          <Text style={{ flex: 1, color: c.textMuted, fontSize: 14 }} numberOfLines={1}>
-            {m ? `${m.is_own && chat.is_group ? 'Вы: ' : ''}${m.content || 'Вложение'}` : 'Нет сообщений'}
-          </Text>
+          {chat.typing ? (
+            <Text style={{ flex: 1, color: c.accent, fontSize: 14 }} numberOfLines={1}>
+              {chat.is_group ? `${chat.typing} печатает…` : 'печатает…'}
+            </Text>
+          ) : (
+            <Text style={{ flex: 1, color: c.textMuted, fontSize: 14 }} numberOfLines={1}>
+              {m ? `${m.is_own && chat.is_group ? 'Вы: ' : ''}${m.content || 'Вложение'}` : 'Нет сообщений'}
+            </Text>
+          )}
           {unread ? (
             <View style={[styles.badge, { backgroundColor: chat.is_muted ? c.textMuted : c.accentFill }]}>
               <Text style={styles.badgeText}>{chat.unread_count > 99 ? '99+' : chat.unread_count}</Text>
             </View>
+          ) : chat.is_pinned ? (
+            // закреп — справа во второй строке, как в Telegram; непрочитанные его вытесняют
+            <MaterialCommunityIcons name="pin" size={16} color={c.textMuted} style={styles.pin} accessibilityLabel="Закреплён" />
           ) : null}
         </View>
       </View>
     </Pressable>
+    </ReanimatedSwipeable>
   );
 });
 
-const styles = StyleSheet.create({
+/** Строка «Архив» над списком чатов, как в Telegram: сколько чатов и сколько из них с непрочитанными. */
+export function ArchiveRow({ count, unread, onPress }: { count: number; unread: number; onPress: () => void }) {
+  const c = useColors();
+  return (
+    <Pressable
+      onPress={onPress}
+      unstable_pressDelay={100}
+      android_ripple={{ color: c.surface2 }}
+      accessibilityRole="button"
+      accessibilityLabel="Архив"
+      style={({ pressed }) => [chatRowStyle, { borderBottomColor: c.border, backgroundColor: pressed && Platform.OS === 'ios' ? c.surface2 : c.bg }]}
+    >
+      <Avatar icon="archive" size={52} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={[styles.name, { color: c.text }]}>Архив</Text>
+        <Text style={{ color: c.textMuted, fontSize: 14, marginTop: 4 }} numberOfLines={1}>
+          {plural(count, 'чат', 'чата', 'чатов')}
+        </Text>
+      </View>
+      {/* серый, как у заглушённых: архив не зовёт открыть его срочно */}
+      {unread ? (
+        <View style={[styles.badge, { backgroundColor: c.textMuted }]}>
+          <Text style={styles.badgeText}>{unread > 99 ? '99+' : unread}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
+/** Геометрия строки — её же повторяет скелетон списка (components/Skeleton). */
+export const chatRowStyle = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+}).row;
+
+const styles = StyleSheet.create({
+  swipeRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6 },
+  swipeBtn: { width: 76, alignItems: 'center', justifyContent: 'center' },
+  swipeCircle: { width: 58, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   line: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   name: { fontSize: 16, fontWeight: '700', flexShrink: 1 },
   badge: { minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
+  pin: { transform: [{ rotate: '45deg' }] },
   badgeText: { color: '#fff', fontSize: 12, fontWeight: '700' },
 });
