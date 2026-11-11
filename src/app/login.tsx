@@ -26,7 +26,7 @@ export default function Login() {
   const insets = useSafeAreaInsets();
   // keyboard-controller: height — отрицательный сдвиг вверх на высоту клавиатуры
   const { height: kbHeight } = useReanimatedKeyboardAnimation();
-  const kbPad = useAnimatedStyle(() => ({ paddingBottom: Math.max(-kbHeight.value - insets.bottom, 0) }));
+  const kbPad = useAnimatedStyle(() => ({ paddingBottom: Math.max(-kbHeight.get() - insets.bottom, 0) }));
 
   // Капча на сервере включена всегда (CAPTCHA_ENABLED), одноразовая, живёт 10 минут.
   const reloadCaptcha = () => {
@@ -45,17 +45,18 @@ export default function Login() {
     }
     setBusy(true);
     setError('');
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       await login({ email: email.trim(), password, captcha: answer.trim(), captcha_id: captcha.captcha_id });
-    } catch (e: any) {
+    })().catch((e: any) => {
       setError(e.message || 'Не удалось войти');
       if (e instanceof LoginError && e.captcha) {
         setCaptcha(e.captcha);
         setAnswer('');
       } else reloadCaptcha();
-    } finally {
+    }).finally(() => {
       setBusy(false);
-    }
+    });
   };
 
   const input = [styles.input, { backgroundColor: c.surface, borderColor: c.border, color: c.text }];

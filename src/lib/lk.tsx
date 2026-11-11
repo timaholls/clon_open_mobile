@@ -30,7 +30,7 @@ export function playRemoteAudio(track: LK.Track, on: boolean) {
 
 /** Аудиосессия: в браузере выход звука выбирает система — только убираем <audio> после звонка. */
 export const audioSession = {
-  start: async (_speaker: boolean) => {},
+  start: async (_speaker: boolean, _system?: boolean) => {},
   stop: () => {
     audios.forEach((el) => el.remove());
     audios.clear();

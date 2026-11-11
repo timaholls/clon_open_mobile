@@ -24,14 +24,18 @@ export const playRemoteAudio = (_track: unknown, _on: boolean) => {};
  * звонок), видео — на динамик. Android: порядок выбора выхода; iOS: политика сессии LiveKit.
  */
 export const audioSession = {
-  async start(speaker: boolean) {
+  /** system — звонок ведёт система (syscall): на iOS звуком управляет CallKit целиком, на Android
+   *  фокус держит Telecom, LiveKit только выбирает устройство. */
+  async start(speaker: boolean, system = false) {
     if (!rn) return;
-    if (Platform.OS === 'ios') rn.setupIOSAudioManagement(speaker);
-    else
+    if (Platform.OS === 'ios') {
+      if (system) return;
+      rn.setupIOSAudioManagement(speaker);
+    } else
       await rn.AudioSession.configureAudio({
         android: {
           preferredOutputList: speaker ? ['bluetooth', 'headset', 'speaker', 'earpiece'] : ['bluetooth', 'headset', 'earpiece', 'speaker'],
-          audioTypeOptions: rn.AndroidAudioTypePresets.communication,
+          audioTypeOptions: { ...rn.AndroidAudioTypePresets.communication, manageAudioFocus: !system },
         },
       });
     await rn.AudioSession.startAudioSession();

@@ -6,14 +6,19 @@ import { onCallPush } from './calls';
 import { getChat, patchChat } from './chats';
 import { sendMessage, targetOfChat } from './messages';
 import { getSettings } from './settings';
+import { sysAvailable, sysVoipToken } from './syscall';
 
 // Сервер шлёт через Firebase Admin по FCM-токену (messenger/push_utils.py): сообщения — канал
 // chatcom_messages, звонки — chatcom_calls (data.type 'call', тег call_<id>; 'call_cancel' — снять).
 // ponytail: только Android. На iOS getDevicePushTokenAsync даёт APNs-токен, а сервер умеет
 // только FCM — нужен @react-native-firebase/messaging (FCM-токен на iOS) + APNs-ключ в Firebase.
 // В Expo Go на Android пуши не работают (с SDK 53) — только в сборке EAS.
+// Звонок системным экраном (syscall.ts): Android — тот же FCM-токен, но сервер шлёт входящий data-only
+// пушем messageType 'incomingCall', его разбирает expo-callkit-telecom нативно (call_ui: 'system' при
+// регистрации — «этому приложению так можно»); iOS — отдельный VoIP-токен PushKit (voip/register).
 
 let token: string | null = null;
+let voipToken: string | null = null;
 let viewingChatId: number | null = null;
 export const setViewingChat = (id: number | null) => (viewingChatId = id);
 /** Как clearChatsViewing: чужую отметку (чат, открытый поверх) не трогаем — иначе в нём шли пуши. */
@@ -62,6 +67,10 @@ async function registerCategory() {
 export async function registerPush() {
   if (web) return;
   registerCategory().catch(() => {});
+  sysVoipToken((t) => {
+    voipToken = t;
+    api('/messenger/api/voip/register/', { json: { token: t, device_name: Device.modelName || 'iPhone' } }).catch(() => {});
+  });
   if (Platform.OS !== 'android' || !Device.isDevice) return;
   try {
     await Notifications.setNotificationChannelAsync('chatcom_messages', {
@@ -83,13 +92,17 @@ export async function registerPush() {
     if (status !== 'granted') return;
     const t = await Notifications.getDevicePushTokenAsync();
     token = String(t.data);
-    await api('/messenger/api/fcm/register/', { json: { token, device_name: Device.modelName || 'Android' } });
+    await api('/messenger/api/fcm/register/', {
+      json: { token, device_name: Device.modelName || 'Android', call_ui: sysAvailable ? 'system' : '' },
+    });
   } catch {
     // Expo Go / нет google-services.json — приложение работает без пушей.
   }
 }
 
 export async function unregisterPush() {
+  if (voipToken) await api('/messenger/api/voip/unregister/', { json: { token: voipToken } }).catch(() => {});
+  voipToken = null;
   if (!token) return;
   await api('/messenger/api/fcm/unregister/', { json: { token } }).catch(() => {});
   token = null;
@@ -125,8 +138,9 @@ export async function dismissCallNotifications(callId?: string) {
   } catch {}
 }
 
-// ponytail: в фоне call_cancel не обрабатывается (нужен expo-task-manager) — пуш «звонят» висит,
-// пока приложение не откроют; поэтому чистим при каждом возврате в приложение
+// Старый формат (сервер без call_ui): в фоне call_cancel не обрабатывается — пуш «звонят» висит,
+// пока приложение не откроют; поэтому чистим при каждом возврате в приложение. Системный звонок
+// снимает сам модуль по пушу callEnded.
 if (!web) AppState.addEventListener('change', (s) => s === 'active' && dismissCallNotifications());
 
 /** chat_id из нажатого уведомления (data — строки). */

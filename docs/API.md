@@ -49,6 +49,13 @@ reactions:[{emoji,count,includes_me}], read_by_users?, album_id:string|null, is_
 `album_id` — общий id фото/видео одной пачки (см. «Альбомы» ниже); `is_sticker: true` — вложение-стикер
 (`type: image`, `content: ''`, `preview_url: null` — показывать `url`, у PNG/WebP прозрачность). У отозванных
 `album_id: null, is_sticker: false`.
+`service: object|null` — служебное сообщение (сервер, `messenger/service_messages.py`); `content` уже
+содержит тот же смысл текстом, так что без поддержки оно выглядит обычным сообщением.
+- `{type: "call", call_id, kind: "direct"|"group", video, status: "ended"|"missed"|"declined"|"cancelled",
+  duration}` — история звонка, `sender` = звонивший, `duration` (с) > 0 — поговорили. Рисовать карточкой:
+  своё — «Исходящий», чужое с `duration` — «Входящий», иначе «Пропущенный»/«Отклонённый», кнопка — перезвонить.
+- `{type: "group_created"|"member_added"|"member_joined"|"member_removed"|"member_left", actor_id,
+  actor_name, user_ids, user_names}` — состав группы: серой плашкой по центру, без пузыря и автора.
 `type`: `image|video|audio|document|other|link|checklist`. В событиях сокета добавлены
 `chat_id, chat_title, is_group`, а `is_own/is_read/includes_me` посчитаны **для отправителя**.
 У ссылки (`type: link`) `url` — первый адрес из текста, файла нет. В ответе `send-message` и в
@@ -134,7 +141,7 @@ URL файлов — абсолютные S3 (публичные); без S3 —
 | POST `delete-chat-history/<id>/` | — | очистить у себя |
 | GET `folders/`; POST `folders/create/`, `folders/<id>/update/` `{name}`, `folders/<id>/delete/` | | `{folders}` / `{folder}` |
 | GET `folders/<id>/chats/`, `folders/<id>/available-chats/`; POST `folders/<id>/add-chat/`, `remove-chat/` `{chat_id}` | | |
-| POST `fcm/register/` `{token, device_name}`, `fcm/unregister/` `{token}` | | register удаляет прочие токены пользователя |
+| POST `fcm/register/` `{token, device_name, call_ui?: "system"}`, `fcm/unregister/` `{token}`; `voip/register/`, `voip/unregister/` (iOS) | | register удаляет прочие токены пользователя |
 | GET\|POST `notification-settings/` | `{mobile, web_push, telegram, bitrix}` | `{settings}` |
 
 Упоминания `@логин` в группе (и по WS, и через `send-message`) — отдельный Web Push упомянутому.
@@ -277,3 +284,39 @@ metadata = `{"avatar": avatar_thumb_url}` (относительный путь �
   уведомление `call_<id>` и звонилку;
 - запланированная конференция: `{title:"Конференция запланирована", body:"«<название>» — дд.мм чч:мм"}`,
   канал `chatcom_messages`, тег `call_<id>`, `data {type:"conference", call_id, title, body}`.
+
+### Системный экран звонка (CallKit / Android Telecom)
+
+Приложение (с версии 1.1.0, `src/lib/syscall.native.ts`, библиотека `expo-callkit-telecom`) показывает
+входящий как обычный звонок телефона: на заблокированном экране — полноэкранный вызов с именем
+звонящего, «Аудиозвонок ChatCom» / «Видеозвонок ChatCom», кнопки «Принять» / «Отклонить». Исходящие и
+вход в групповой звонок тоже идут через систему (иначе на iOS нет звука). Работает и когда приложение
+свёрнуто или убито (сервер: `messenger/push_utils.py` `_send_call_system_fcm` / `_send_call_voip`,
+`messenger/apns_voip.py`, `calls_api.decline_push_api`).
+
+**Android — FCM, только токенам с `call_ui: "system"`** (`fcm/register/` `{token, device_name, call_ui}`;
+старые сборки поле не шлют и получают прежний формат выше). Сообщения **data-only** (без `notification`:
+иначе Android нарисует уведомление сам и код приложения не запустится), `android.priority=high`, значения —
+строки:
+- входящий: `{messageType:"incomingCall", incomingCall:"<JSON>"}`, где JSON —
+  `{eventId, serverCallId:"<id звонка>", hasVideo, caller:{id:"<id звонящего>", displayName:"<имя или
+  название группы/конференции>"}, metadata:{kind, decline_url}}`. `eventId` — уникален на пуш
+  (повтор с тем же id отбрасывается);
+- снять звонилку (ответили/отклонили на другом устройстве, отменили, не взяли):
+  `{messageType:"callEnded", callEnded:"<JSON>"}`, JSON — `{eventId, serverCallId, reason:
+  "answeredElsewhere"|"declinedElsewhere"|"remoteEnded"|"unanswered"}`. Заменяет `call_cancel`; после
+  него, как и раньше, обычное «Пропущенный звонок».
+- `decline_url` — подписанная ссылка `https://<домен>/messenger/api/calls/<id>/decline-push/<токен>/`
+  (POST без сессии и CSRF, живёт время вызова + 2 мин; отклоняет, только пока вы `invited`, иначе `{success:true}` без изменений): «Отклонить» на убитом приложении шлёт её из нативного
+  приёмника (`modules/chatcom-call-decline`), не открывая приложение; JS тоже шлёт её первой —
+  на заблокированном iPhone кука сессии из хранилища недоступна.
+
+**iOS — VoIP-пуш через APNs (PushKit), не FCM**:
+- `POST voip/register/` `{token, device_name}`, `voip/unregister/` `{token}` — токен PushKit;
+- пуш: `apns-push-type: voip`, `apns-topic: ru.bytegate.chatcom.voip`, `apns-priority: 10`,
+  `apns-expiration` = конец вызова, тело `{"incomingCall": {…тот же объект, что в FCM, но объектом, не
+  строкой…}}`. iOS требует показать звонок на **каждый** VoIP-пуш, поэтому «снять звонилку» VoIP-пушем
+  не шлют: открытое пушем приложение узнаёт об ответе на другом устройстве по сокету.
+
+«Принять» открывает приложение прямо в звонок (`accept/`, затем LiveKit); «Отклонить» — `decline/`
+(или `decline_url`).

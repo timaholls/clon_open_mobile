@@ -184,7 +184,8 @@ export function PhotoEditor({ uri, onDone, onCancel }: { uri: string; onDone: (r
     if (!rot && !flip && full) return onDone({ uri, width: size.w, height: size.h });
     setBusy(true);
     const ctx = ImageManipulator.manipulate(uri);
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       if (rot) ctx.rotate(rot * 90);
       if (flip) ctx.flip(FlipType.Horizontal);
       if (!full) {
@@ -197,12 +198,12 @@ export function PhotoEditor({ uri, onDone, onCancel }: { uri: string; onDone: (r
       const r = await ref.saveAsync({ compress: 0.92, format: SaveFormat.JPEG });
       ref.release();
       onDone({ uri: r.uri, width: r.width, height: r.height });
-    } catch (e: any) {
+    })().catch((e: any) => {
       Alert.alert('Не удалось сохранить', e?.message || '');
-    } finally {
+    }).finally(() => {
       ctx.release();
       setBusy(false);
-    }
+    });
   };
 
   const tool = (icon: IconName, label: string, onPress: () => void) => (

@@ -2,26 +2,20 @@ import { useEffect, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { fetchFolders, useChatActions } from '@/components/ChatActions';
-import { ChatRow } from '@/components/ChatRow';
+import { ChatRow, closeOpenRow } from '@/components/ChatRow';
 import { ChatView, type ChatParams } from '@/components/ChatView';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { ChatListSkeleton } from '@/components/Skeleton';
 import { Empty, ErrorState, ScreenHeader } from '@/components/ui';
-import { api } from '@/lib/api';
 import { useCached } from '@/lib/cache';
 import { sortChats } from '@/lib/chats';
 import { useStableCallback } from '@/lib/hooks';
 import { openChat } from '@/lib/nav';
-import { getSettings } from '@/lib/settings';
 import { useColors } from '@/lib/theme';
 import type { ChatItem } from '@/lib/types';
+import { fetchArchive } from '@/lib/prefetch';
 import { socket } from '@/lib/ws';
 
-// ponytail: архив — одним запросом (limit=0 — все чаты); станет большим — страницы, как в общем списке
-const fetchArchive = () =>
-  api<{ chats: ChatItem[] }>('/messenger/api/user-chats/', {
-    query: { archived: 'only', limit: 0, nocache: 1, sort: getSettings().chatSort },
-  }).then((r) => r.chats);
 
 /** Архив чатов (как в Telegram): те же строки и действия, что в списке, только «Из архива». */
 export default function Archive() {
@@ -68,6 +62,8 @@ export default function Archive() {
             )
           ) : (
             <FlatList
+              // начали листать — открытая свайпом строка закрывается (как в Telegram)
+              onScrollBeginDrag={closeOpenRow}
               data={data}
               keyExtractor={(x) => String(x.id)}
               renderItem={({ item }) => <ChatRow chat={item} archived onOpen={onOpenRow} onMenu={actions.onMenu} onAction={actions.onRowAction} />}

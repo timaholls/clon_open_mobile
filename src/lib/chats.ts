@@ -2,7 +2,6 @@ import { useSyncExternalStore } from 'react';
 import { api } from './api';
 import { readCached, setCached } from './cache';
 import { previewOf } from './format';
-import { getSettings, type ChatSort } from './settings';
 import type { ChatItem, Message } from './types';
 import { socket } from './ws';
 
@@ -66,7 +65,7 @@ export async function loadChats(more = false) {
     const r = await api<{ chats: ChatItem[]; has_more: boolean; total?: number; archived_count?: number; archived_unread?: number }>(
       '/messenger/api/user-chats/',
       // порядок — на сервере: иначе страницы «поехали» бы относительно клиентской сортировки
-      { query: { limit, offset, nocache: 1, archived: 'exclude', sort: getSettings().chatSort } },
+      { query: { limit, offset, nocache: 1, archived: 'exclude', sort: 'unread' } },
     );
     if (g !== gen) return;
     // открытый чат прочитан: ответ мог собраться до того, как сервер записал mark_read, — иначе
@@ -97,28 +96,25 @@ const dedupe = (list: ChatItem[]) => {
   return list.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
 };
 
-const nameOf = (c: ChatItem) => (c.is_group ? c.title || '' : c.other_user?.name || '').toLowerCase();
-
-/** Закреплённые первыми, затем по выбранному порядку — как на сервере (_chat_list_sort_key):
- *  activity — по последней активности, unread — сначала с непрочитанными, name — по названию. */
-export const sortChats = (list: ChatItem[], mode: ChatSort = getSettings().chatSort) =>
+/** Порядок один (выбора нет): закреплённые, затем с непрочитанными, внутри — по последней
+ *  активности. Как на сервере с sort=unread (_chat_list_sort_key) — иначе страницы «поедут». */
+export const sortChats = (list: ChatItem[]) =>
   [...list].sort((a, b) => {
     if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
-    if (mode === 'unread' && !a.unread_count !== !b.unread_count) return a.unread_count ? -1 : 1;
-    if (mode === 'name' && nameOf(a) !== nameOf(b)) return nameOf(a) < nameOf(b) ? -1 : 1;
+    if (!a.unread_count !== !b.unread_count) return a.unread_count ? -1 : 1;
     return (b.last_activity || '').localeCompare(a.last_activity || '');
   });
 
-/** Сменили порядок: загруженное — сразу (и без сети), затем с сервера — страницы уже в новом порядке. */
-export function resortChats() {
-  set({ chats: sortChats(state.chats) });
-  loadChats();
-}
+// поля, от которых зависит порядок списка (sortChats); «печатает…», «без звука» и прочее его не меняют
+const ORDER_KEYS: (keyof ChatItem)[] = ['is_pinned', 'unread_count', 'last_activity'];
 
 export function patchChat(id: number, patch: Partial<ChatItem>) {
   const cur = state.chats.find((c) => c.id === id);
-  if (!cur || (Object.keys(patch) as (keyof ChatItem)[]).every((k) => cur[k] === patch[k])) return;
-  set({ chats: sortChats(state.chats.map((c) => (c.id === id ? { ...c, ...patch } : c))) });
+  const keys = Object.keys(patch) as (keyof ChatItem)[];
+  if (!cur || keys.every((k) => cur[k] === patch[k])) return;
+  const chats = state.chats.map((c) => (c.id === id ? { ...c, ...patch } : c));
+  // «печатает…» приходит часто — без пересортировки всего списка на каждое событие
+  set({ chats: keys.some((k) => ORDER_KEYS.includes(k)) ? sortChats(chats) : chats });
 }
 
 export function removeChat(id: number) {
@@ -245,3 +241,6 @@ export const useChats = () => useSyncExternalStore(subscribe, () => state);
 /** Перерисовка только когда меняется выбранное (примитив или тот же объект), а не на любое событие списка. */
 export const useChatsSelector = <T>(sel: (s: State) => T) => useSyncExternalStore(subscribe, () => sel(state));
 export const getChat = (id: number) => state.chats.find((c) => c.id === id);
+/** Список как есть (уже в порядке экрана) и открытый сейчас чат — для фоновой подготовки (lib/prefetch). */
+export const getChatList = () => state.chats;
+export const getViewingChat = () => viewing;

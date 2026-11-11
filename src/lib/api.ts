@@ -1,6 +1,7 @@
 import { File } from 'expo-file-system';
 import { sha256 } from 'js-sha256';
 import { Platform } from 'react-native';
+import { cacheScope } from './cache';
 import { getServer } from './settings';
 
 // HMAC-подпись = замена CSRF для мобильного клиента (chatgpt_app/mobile_client_auth.py).
@@ -43,6 +44,13 @@ type Options = {
   public?: boolean;
 };
 
+// ETag прошлого ответа на GET (сервер: messenger/conditional_get.py): шлём If-None-Match, и если данные
+// не менялись, сервер отвечает пустым 304 — отдаём то, что уже разобрали. Ключ — с сервером и пользователем:
+// чужой ответ не подставится. Памяти — не больше ETAG_MAX ответов, старые вытесняются.
+// ponytail: только память — после перезапуска первый запрос снова полный; диск, если это станет важно
+const ETAG_MAX = 60;
+const etags = new Map<string, { etag: string; data: unknown }>();
+
 export async function api<T = any>(path: string, opts: Options = {}): Promise<T> {
   const method = opts.method ?? (opts.json !== undefined || opts.form ? 'POST' : 'GET');
   const qs = Object.entries(opts.query ?? {})
@@ -51,6 +59,10 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
     .join('&');
 
   const headers: Record<string, string> = { Accept: 'application/json', ...signHeaders(method, path) };
+  // скоуп кэша = сервер + пользователь: ответ другого входа не подставится
+  const etagKey = method === 'GET' && cacheScope() ? `${cacheScope()}|${path}?${qs}` : '';
+  const known = etagKey ? etags.get(etagKey) : undefined;
+  if (known) headers['If-None-Match'] = known.etag;
   let body: BodyInit | undefined;
   if (opts.json !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -79,6 +91,12 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
     clearTimeout(timer);
   }
 
+  if (res.status === 304 && known) {
+    // свежее — в конец очереди вытеснения
+    etags.delete(etagKey);
+    etags.set(etagKey, known);
+    return known.data as T;
+  }
   const isJson = (res.headers.get('content-type') || '').includes('application/json');
   if (!opts.public && res.url.includes('/login/')) {
     onAuthLost();
@@ -94,6 +112,12 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
   const data = isJson ? await res.json().catch(() => null) : null;
   if (!res.ok) {
     throw new ApiError(data?.error || `Ошибка сервера (${res.status})`, res.status, data);
+  }
+  const etag = etagKey ? res.headers.get('etag') : null;
+  if (etag && data !== null) {
+    etags.delete(etagKey);
+    etags.set(etagKey, { etag, data });
+    if (etags.size > ETAG_MAX) etags.delete(etags.keys().next().value!);
   }
   return data as T;
 }

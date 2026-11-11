@@ -1,3 +1,5 @@
+import * as Application from 'expo-application';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { router } from 'expo-router';
 import { Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -8,6 +10,15 @@ import { dropDiskCache } from '@/lib/cache';
 import { openDm } from '@/lib/nav';
 import { SERVERS, THEMES, useSettings } from '@/lib/settings';
 import { useColors, useIsDark } from '@/lib/theme';
+
+// Какая сборка стоит — по ней видно, обновился ли APK (номер сборки растёт с каждой: autoIncrement в eas.json).
+// В Expo Go нативная версия — самого Expo Go, её не показываем.
+const APP_VERSION =
+  Constants.executionEnvironment === ExecutionEnvironment.StoreClient
+    ? 'Expo Go'
+    : Application.nativeApplicationVersion
+      ? `версия ${Application.nativeApplicationVersion} (сборка ${Application.nativeBuildVersion})`
+      : '';
 
 export default function Settings() {
   const c = useColors();
@@ -116,7 +127,9 @@ export default function Settings() {
           С блокировкой экран прячется и в переключателе приложений. Без хранения на устройстве чаты при каждом запуске грузятся заново.
         </Text>
 
-        <Text style={{ color: c.textMuted, textAlign: 'center', marginTop: 24, fontSize: 12 }}>ChatCom · {s.server.replace('https://', '')}</Text>
+        <Text style={{ color: c.textMuted, textAlign: 'center', marginTop: 24, fontSize: 12 }} selectable>
+          ChatCom{APP_VERSION ? ` · ${APP_VERSION}` : ''} · {s.server.replace('https://', '')}
+        </Text>
       </ScrollView>
     </SafeAreaView>
   );

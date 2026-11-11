@@ -8,10 +8,11 @@ import {
 } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type Ref } from 'react';
+import { Alert, BackHandler, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
 import { SendPreview } from '@/components/SendPreview';
-import { Avatar, Sheet } from '@/components/ui';
+import { Avatar } from '@/components/ui';
 import { getCached, readCached, setCached } from '@/lib/cache';
 import { fmtDuration } from '@/lib/format';
 import { tap } from '@/lib/hooks';
@@ -60,6 +61,14 @@ const MIME_EXT: Record<string, string> = {
 };
 
 type MediaMode = 'compressed' | 'original' | 'camera';
+type AttachKey = MediaMode | 'file';
+// цвета плиток — как в макете: фото фиолетовым, HD и файл синим, камера зелёным
+const ATTACH: { key: AttachKey; label: string; icon: ComponentProps<typeof Ionicons>['name']; color: string }[] = [
+  { key: 'compressed', label: 'Фото или видео', icon: 'images-outline', color: '#a855f7' },
+  { key: 'original', label: 'Фото или видео в исходном качестве', icon: 'images-outline', color: '#3b82f6' },
+  { key: 'camera', label: 'Камера', icon: 'camera-outline', color: '#22c55e' },
+  { key: 'file', label: 'Файл', icon: 'document-outline', color: '#3b82f6' },
+];
 
 export function Composer({ ref, ...p }: Props) {
   const c = useColors();
@@ -156,12 +165,30 @@ export function Composer({ ref, ...p }: Props) {
     if (p.draftKey) setCached(p.draftKey, '');
   };
 
+  useEffect(() => {
+    if (!attachMenu) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setAttachMenu(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [attachMenu]);
+
   const pickMedia = async (mode: MediaMode) => {
     const camera = mode === 'camera';
     // Разрешение — только камере. Системный выбор фото (PHPicker на iOS, Photo Picker / GET_CONTENT
     // на Android) отдаёт лишь выбранное и доступа к медиатеке не требует; запрос его мешал: один
     // отказ на iOS — и «Нет доступа» навсегда
-    if (camera && !(await ImagePicker.requestCameraPermissionsAsync()).granted) return Alert.alert('Нет доступа', 'Разрешите доступ к камере в настройках.');
+    if (camera) {
+      // запрос разрешения — сразу по нажатию; отказали навсегда — система больше не спросит, ведём в настройки
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted)
+        return Alert.alert(
+          'Нет доступа к камере',
+          perm.canAskAgain ? 'Без разрешения снимать из приложения нельзя.' : 'Разрешите доступ к камере в настройках телефона.',
+          perm.canAskAgain ? undefined : [{ text: 'Отмена', style: 'cancel' }, { text: 'Открыть настройки', onPress: () => Linking.openSettings() }],
+        );
+    }
     const original = mode === 'original';
     const opts: ImagePicker.ImagePickerOptions = {
       mediaTypes: ['images', 'videos'],
@@ -196,6 +223,13 @@ export function Composer({ ref, ...p }: Props) {
     setTimeout(() => setPreview({ files, hd: original }), Platform.OS === 'ios' ? 400 : 0);
   };
 
+  // сбой системного выбора не должен выглядеть как «нажал — ничего не произошло»
+  const pickFailed = (e: any) => Alert.alert('Не удалось открыть', e?.message || 'Попробуйте ещё раз');
+  const attach = (key: AttachKey) => {
+    setAttachMenu(false);
+    (key === 'file' ? pickFile() : pickMedia(key)).catch(pickFailed);
+  };
+
   const pickFile = async () => {
     const r = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
     if (r.canceled) return;
@@ -213,7 +247,8 @@ export function Composer({ ref, ...p }: Props) {
     // двойной тап: второй prepareToRecordAsync на Android бросает исключение
     if (recBusy.current || justSent()) return;
     recBusy.current = true;
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       const perm = await AudioModule.requestRecordingPermissionsAsync();
       if (!perm.granted) return Alert.alert('Нет доступа к микрофону', 'Разрешите запись звука в настройках телефона.');
       await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true });
@@ -221,11 +256,11 @@ export function Composer({ ref, ...p }: Props) {
       recorder.record();
       setRecording(true);
       tap();
-    } catch {
+    })().catch(() => {
       setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
-    } finally {
+    }).finally(() => {
       recBusy.current = false;
-    }
+    });
   };
 
   const stopRecording = async (submit: boolean) => {
@@ -290,6 +325,38 @@ export function Composer({ ref, ...p }: Props) {
         </View>
       ) : null}
 
+      {attachMenu ? (
+        // Панель в самом экране, а не отдельное окно (Modal): выбор фото и запрос разрешения
+        // запускаются сразу — пока окно гасло, Android их терял, и люди жали по нескольку раз
+        <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(120)} style={[styles.attach, { backgroundColor: c.surface, borderColor: c.border }]}>
+          <View style={styles.attachHead}>
+            <Text style={[styles.attachTitle, { color: c.text }]}>Прикрепить</Text>
+            <Pressable onPress={() => setAttachMenu(false)} hitSlop={8} style={({ pressed }) => [styles.attachClose, { backgroundColor: c.surface2, opacity: pressed ? 0.7 : 1 }]} accessibilityLabel="Закрыть">
+              <Ionicons name="close" size={20} color={c.text} />
+            </Pressable>
+          </View>
+          <View style={styles.attachGrid}>
+            {ATTACH.map((a) => (
+              <Pressable
+                key={a.key}
+                onPress={() => attach(a.key)}
+                style={({ pressed }) => [styles.attachTile, { backgroundColor: c.surface2, borderColor: c.border, opacity: pressed ? 0.7 : 1 }]}
+                accessibilityLabel={a.label}
+              >
+                {a.key === 'original' ? (
+                  <View style={[styles.hd, { borderColor: a.color }]}>
+                    <Text style={[styles.hdText, { color: a.color }]}>HD</Text>
+                  </View>
+                ) : (
+                  <Ionicons name={a.icon} size={34} color={a.color} />
+                )}
+                <Text style={[styles.attachLabel, { color: c.text }]}>{a.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </Animated.View>
+      ) : null}
+
       {/* одна строка и одна правая кнопка в обоих режимах: при записи удержанием кнопка не
           пересоздаётся, и отпускание пальца (onPressOut) доходит до неё же */}
       <View style={styles.row}>
@@ -313,8 +380,15 @@ export function Composer({ ref, ...p }: Props) {
         ) : (
           <>
             {!p.editing ? (
-              <Pressable onPress={() => setAttachMenu(true)} style={({ pressed }) => [styles.side, { backgroundColor: c.surface2, opacity: pressed ? 0.7 : 1 }]} accessibilityLabel="Прикрепить">
-                <Ionicons name="add" size={24} color={c.text} />
+              <Pressable
+                onPress={() => {
+                  Keyboard.dismiss(); // панель встаёт над полем — клавиатура закрыла бы её
+                  setAttachMenu((v) => !v);
+                }}
+                style={({ pressed }) => [styles.side, { backgroundColor: attachMenu ? c.accentFill : c.surface2, opacity: pressed ? 0.7 : 1 }]}
+                accessibilityLabel={attachMenu ? 'Закрыть «Прикрепить»' : 'Прикрепить'}
+              >
+                <Ionicons name={attachMenu ? 'close' : 'attach'} size={26} color={attachMenu ? '#fff' : c.text} style={attachMenu ? undefined : styles.clip} />
               </Pressable>
             ) : null}
             <View style={[styles.inputBox, { backgroundColor: c.surface2 }]}>
@@ -323,7 +397,10 @@ export function Composer({ ref, ...p }: Props) {
                 value={text}
                 onChangeText={changeText}
                 onSelectionChange={(e) => setCursor(e.nativeEvent.selection.end)}
-                onFocus={p.onInputFocus}
+                onFocus={() => {
+                  setAttachMenu(false);
+                  p.onInputFocus?.();
+                }}
                 placeholder="Сообщение…"
                 placeholderTextColor={c.textMuted}
                 multiline
@@ -365,25 +442,15 @@ export function Composer({ ref, ...p }: Props) {
               setHolding(false);
               stopRecording(true);
             }}
-            style={({ pressed }) => [styles.side, { backgroundColor: c.accentFill, opacity: pressed ? 0.7 : 1 }]}
+            // микрофон — нейтральный кружок, как скрепка; зелёный — только во время записи
+            style={({ pressed }) => [styles.side, { backgroundColor: recording ? c.accentFill : c.surface2, opacity: pressed ? 0.7 : 1 }]}
             accessibilityLabel={recording ? 'Отправить голосовое' : 'Записать голосовое (удерживайте)'}
           >
-            <Ionicons name={recording ? 'send' : 'mic'} size={recording ? 18 : 20} color="#fff" />
+            <Ionicons name={recording ? 'send' : 'mic-outline'} size={recording ? 18 : 22} color={recording ? '#fff' : c.text} />
           </Pressable>
         )}
       </View>
 
-      <Sheet
-        visible={attachMenu}
-        onClose={() => setAttachMenu(false)}
-        title="Отправить"
-        actions={[
-          { label: 'Фото или видео', icon: 'images-outline', onPress: () => pickMedia('compressed') },
-          { label: 'Фото или видео в исходном качестве', icon: 'image-outline', onPress: () => pickMedia('original') },
-          { label: 'Камера', icon: 'camera-outline', onPress: () => pickMedia('camera') },
-          { label: 'Файл', icon: 'document-outline', onPress: pickFile },
-        ]}
-      />
       <SendPreview
         files={preview?.files ?? null}
         hd={preview?.hd}
@@ -402,10 +469,22 @@ export function Composer({ ref, ...p }: Props) {
 }
 
 const styles = StyleSheet.create({
+  attach: { borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, padding: 16, marginBottom: 10 },
+  attachHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
+  attachTitle: { fontSize: 22, fontWeight: '700' },
+  attachClose: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  attachGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  // три в ряд: 3 × 31% + 2 зазора по 8 влезают и в экран шириной 320
+  attachTile: { width: '31%', minHeight: 112, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 10 },
+  attachLabel: { fontSize: 14, textAlign: 'center', lineHeight: 18 },
+  hd: { borderWidth: 2.5, borderRadius: 7, paddingHorizontal: 5, paddingVertical: 1 },
+  hdText: { fontSize: 15, fontWeight: '800', letterSpacing: 0.5 },
   wrap: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingTop: 8 },
   row: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  side: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  inputBox: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', borderRadius: 18 },
+  // кнопки по бокам — круглые, поле — пилюля (как в Telegram)
+  side: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  clip: { transform: [{ rotate: '45deg' }] }, // скрепка наклонена, как привычный значок вложения
+  inputBox: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', borderRadius: 21 },
   input: { flex: 1, minHeight: 42, maxHeight: 140, paddingLeft: 14, paddingRight: 4, paddingTop: 11, paddingBottom: 11, fontSize: 16 },
   emojiBtn: { width: 38, height: 42, alignItems: 'center', justifyContent: 'center' },
   mode: { flexDirection: 'row', alignItems: 'center', gap: 10, borderLeftWidth: 3, paddingLeft: 10, marginBottom: 8, marginHorizontal: 4 },

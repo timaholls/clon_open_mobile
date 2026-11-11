@@ -1,4 +1,5 @@
 import * as Notifications from 'expo-notifications';
+import * as SplashScreen from 'expo-splash-screen';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
@@ -12,15 +13,23 @@ import { Loading } from '@/components/ui';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { openCallFromPush } from '@/lib/calls';
 import { hydrateChats, initChatsSync, loadChats, resetChats, useChatsSelector } from '@/lib/chats';
-import { setMonitoringUser, withMonitoring } from '@/lib/monitoring';
+import { setMonitoringUser, useMonitorNavigation, withMonitoring } from '@/lib/monitoring';
 import { go, openChat } from '@/lib/nav';
 import { loadOutbox, resetOutbox } from '@/lib/outbox';
+import { warmUp } from '@/lib/prefetch';
 import { callIdFromNotification, chatIdFromNotification, handleNotificationAction, registerPush } from '@/lib/push';
 import { useIncomingLinks } from '@/lib/links';
 import '@/lib/webAlert';
 import { SettingsProvider, useSettings } from '@/lib/settings';
 import { useColors, useIsDark } from '@/lib/theme';
 import { socket } from '@/lib/ws';
+
+// Заставка — до первого кадра с данными (список из кэша или сети), а не пустой экран между ней
+// и списком; дольше 3 с не держим — дальше пусть видно скелетон.
+SplashScreen.preventAutoHideAsync().catch(() => {});
+SplashScreen.setOptions({ fade: true, duration: 200 });
+const hideSplash = () => SplashScreen.hideAsync().catch(() => {});
+setTimeout(hideSplash, 3000);
 
 function Root() {
   const { user, ready, sessionServer } = useAuth();
@@ -49,10 +58,17 @@ function Root() {
     loadChats();
     loadOutbox(); // неотправленное без сети в прошлый раз — уйдёт само
     registerPush();
+    warmUp(); // в фоне: данные и вкладки, куда скорее всего пойдут, — чтобы открывались сразу
     return () => {
       unsub();
     };
   }, [user?.id, sessionServer, ready]);
+
+  const listReady = useChatsSelector((s) => s.loaded || s.chats.length > 0 || !!s.error);
+  const firstFrameReady = ready && (!user || listReady);
+  useEffect(() => {
+    if (firstFrameReady) hideSplash();
+  }, [firstFrameReady]);
 
   // Непрочитанные — на иконке приложения (iOS; на Android — если лаунчер умеет счётчики).
   const unread = useChatsSelector((s) => s.chats.reduce((n, ch) => n + (ch.is_muted ? 0 : ch.unread_count), 0));
@@ -61,6 +77,7 @@ function Root() {
   }, [unread, user]);
 
   useEffect(() => setMonitoringUser(user?.id ?? null), [user?.id]);
+  useMonitorNavigation(); // время открытия экранов — в Sentry (если задан DSN)
   // ссылки-приглашения и ссылки на чат с сайта, открытые на телефоне, — внутри приложения
   useIncomingLinks();
 

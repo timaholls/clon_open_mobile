@@ -14,8 +14,9 @@ import { albumLayout, emojiOnly } from '@/lib/compose';
 import { fmtDuration, timeOf } from '@/lib/format';
 import { openInternalLink, parseInternalLink } from '@/lib/links';
 import { useMessageFontScale } from '@/lib/settings';
+import { readCached, setCached } from '@/lib/cache';
 import { useColors } from '@/lib/theme';
-import type { Message } from '@/lib/types';
+import type { Message, MessageService } from '@/lib/types';
 
 type Props = {
   m: Message;
@@ -42,6 +43,8 @@ type Props = {
   onToggleSelect?: (m: Message) => void;
   /** ширина строки ленты, если она уже экрана (предпросмотр чата в меню) — по ней размер фото */
   rowWidth?: number;
+  /** трубка в карточке звонка — перезвонить в этот чат */
+  onCallBack?: (video: boolean) => void;
 };
 
 const SWIPE = 64;
@@ -73,7 +76,27 @@ function withMentions(text: string, key: number, color: string) {
 
 // Пропорции по адресу оригинала: у старого сервера и у отправляемого файла width/height нет —
 // узнаём при загрузке и помним, чтобы при прокрутке назад пузырь сразу был нужного размера.
+// Хранятся и на диске: иначе после каждого перезапуска старое фото снова меняло форму, и лента прыгала.
 const ratios = new Map<string, number>();
+const RATIOS_KEY = 'img_ratios';
+const RATIOS_MAX = 500;
+let ratiosRead = false;
+
+/** Подтянуть запомненные пропорции с диска (зовёт экран чата при открытии). */
+export function loadImageRatios() {
+  if (ratiosRead) return;
+  ratiosRead = true;
+  readCached<[string, number][]>(RATIOS_KEY).then((v) => v?.forEach(([u, r]) => ratios.has(u) || ratios.set(u, r)));
+}
+
+function rememberRatio(url: string, r: number) {
+  const known = ratios.get(url);
+  if (known && Math.abs(known - r) < 0.01) return; // уже знаем — диск не трогаем (картинки грузятся при каждой прокрутке)
+  ratios.delete(url); // в конец — самые старые вытесняются первыми
+  ratios.set(url, r);
+  if (ratios.size > RATIOS_MAX) ratios.delete(ratios.keys().next().value!);
+  setCached(RATIOS_KEY, [...ratios]);
+}
 
 /** GIF показываем оригиналом: его миниатюры — первый кадр в JPEG. */
 const isGif = (a?: { name?: string | null; url?: string | null } | null) => /\.gif($|\?)/i.test(a?.name || a?.url || '');
@@ -148,18 +171,18 @@ function SwipeToReply({ enabled, onReply, color, align, children }: { enabled: b
     .activeOffsetX([-16, 10_000])
     .failOffsetY([-12, 12])
     .onUpdate((e) => {
-      x.value = Math.max(-SWIPE - 16, Math.min(0, e.translationX));
-      if (!fired.value && x.value <= -SWIPE) {
-        fired.value = true;
+      x.set(Math.max(-SWIPE - 16, Math.min(0, e.translationX)));
+      if (!fired.get() && x.get() <= -SWIPE) {
+        fired.set(true);
         runOnJS(onReply)();
       }
     })
     .onEnd(() => {
-      fired.value = false;
-      x.value = withSpring(0, { damping: 20, stiffness: 260 });
+      fired.set(false);
+      x.set(withSpring(0, { damping: 20, stiffness: 260 }));
     });
-  const move = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
-  const icon = useAnimatedStyle(() => ({ opacity: Math.min(1, -x.value / SWIPE), transform: [{ scale: Math.min(1, 0.6 - x.value / SWIPE / 2.5) }] }));
+  const move = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
+  const icon = useAnimatedStyle(() => ({ opacity: Math.min(1, -x.get() / SWIPE), transform: [{ scale: Math.min(1, 0.6 - x.get() / SWIPE / 2.5) }] }));
   return (
     <GestureDetector gesture={pan}>
       <View style={{ alignSelf: 'stretch', alignItems: align }}>
@@ -173,7 +196,71 @@ function SwipeToReply({ enabled, onReply, color, align, children }: { enabled: b
   );
 }
 
+/** «18:26, 4 мин 22 сек» — длительность как на сайте (messengerCallCardHtml). */
+function talkTime(sec: number) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.round(sec % 60);
+  return h ? `${h} ч ${m} мин` : m ? `${m} мин ${s} сек` : `${s} сек`;
+}
+
+/** Карточка звонка: «Входящий звонок ↙ 22:07, 4 мин 22 сек» и трубка — перезвонить. */
+function CallCard({ s, own, time, fg, muted, accent, onCallBack }: { s: Extract<MessageService, { type: 'call' }>; own: boolean; time: string; fg: string; muted: string; accent: string; onCallBack?: (video: boolean) => void }) {
+  const what = s.video ? 'видеозвонок' : 'звонок';
+  const talked = s.duration > 0;
+  let title: string;
+  let missed = false;
+  if (s.kind === 'group') {
+    title = `Групповой ${what}`;
+    missed = !talked;
+  } else if (own) {
+    title = `Исходящий ${what}`;
+  } else if (talked) {
+    title = `Входящий ${what}`;
+  } else {
+    title = s.status === 'declined' ? `Отклонённый ${what}` : `Пропущенный ${what}`;
+    missed = true;
+  }
+  let sub = time;
+  if (talked) sub += `, ${talkTime(s.duration)}`;
+  else if (own && s.kind !== 'group') sub += s.status === 'declined' ? ', отклонён' : ', нет ответа';
+  const out = own && s.kind !== 'group';
+  return (
+    <View style={styles.call}>
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: fg, fontWeight: '600', fontSize: 15.5 }}>{title}</Text>
+        <View style={styles.callSub}>
+          <Ionicons name={out ? 'arrow-up' : 'arrow-down'} size={14} color={missed ? '#ef4444' : accent} style={{ transform: [{ rotate: '45deg' }] }} />
+          <Text style={{ color: muted, fontSize: 13 }}>{sub}</Text>
+        </View>
+      </View>
+      {onCallBack ? (
+        <Pressable onPress={() => onCallBack(s.video)} hitSlop={8} style={styles.callBtn} accessibilityLabel="Позвонить">
+          <Ionicons name={s.video ? 'videocam' : 'call'} size={22} color={accent} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+/** «Ирина добавил(а) Альмира» — серой плашкой по центру, без пузыря (как разделитель дня). */
+function ServiceLine({ text }: { text: string }) {
+  const c = useColors();
+  return (
+    <View style={{ alignItems: 'center', marginVertical: 6, paddingHorizontal: 24 }}>
+      <Text style={[styles.serviceLine, { color: c.textMuted, backgroundColor: c.surface }]}>{text}</Text>
+    </View>
+  );
+}
+
 export const MessageBubble = memo(function MessageBubble(p: Props) {
+  // состав группы — отдельным компонентом: у пузыря свои хуки, ранний return их порядок сломал бы
+  const s = p.m.service;
+  if (s && s.type !== 'call' && !p.m.is_revoked) return <ServiceLine text={p.m.content} />;
+  return <Bubble {...p} />;
+});
+
+function Bubble(p: Props) {
   const { m } = p;
   const c = useColors();
   const own = m.is_own;
@@ -181,6 +268,7 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
   const fg = own ? c.bubbleOutText : c.text;
   const muted = own ? (c.bubbleOutText === '#ffffff' ? 'rgba(255,255,255,0.7)' : 'rgba(15,42,28,0.6)') : c.textMuted;
   const a = m.attachment;
+  const call = !m.is_revoked && m.service?.type === 'call' ? m.service : null;
   const url = absUrl(a?.url); // оригинал; в ленте — копия 1280 (preview_url), у неотправленного — локальный файл
   const album = p.album && p.album.length > 1 ? p.album : null;
   const sticker = !m.is_revoked && !!m.is_sticker && !!url;
@@ -199,7 +287,7 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
   const [seenRatio, setSeenRatio] = useState(() => ratios.get(url) ?? 0);
   const learnRatio = (r: number) => {
     if (srvRatio || !(r > 0)) return;
-    ratios.set(url, r); // и при совпадении: после подмены заглушки адрес новый, строка может перемонтироваться
+    rememberRatio(url, r); // и при совпадении: после подмены заглушки адрес новый, строка может перемонтироваться
     if (Math.abs(r - (seenRatio || 1)) > 0.01) setSeenRatio(r);
   };
   // пузырь — не шире 82% строки (в режиме выбора её сужает кружок слева)
@@ -220,7 +308,7 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
     requestAnimationFrame(() => node.measureInWindow((x, y, width, height) => p.onLongPress(m, { x, y, width, height })));
   };
   const open = (fn: (m: Message) => void, x = m) => () => !x.pending && fn(x);
-  const linkText = m.is_revoked ? '' : text || (a?.type === 'link' ? a.url || '' : '');
+  const linkText = m.is_revoked || call ? '' : text || (a?.type === 'link' ? a.url || '' : '');
   const previewUrl = firstUrl(linkText);
   // приглашения и ссылки на чаты открываются внутри приложения — превью сайта им не нужно;
   // у фото с подписью его нет, как в Telegram: карточка (240) шире узкого пузыря
@@ -282,7 +370,6 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
   // Альбом: ряды сетки по пропорциям (сервер → запомненные → квадрат), все ряды — во всю ширину пузыря.
   const tiles = (() => {
     if (!album) return null;
-    let k = 0;
     const rows = albumLayout(
       album.map((x) => {
         const xa = x.attachment!;
@@ -290,7 +377,9 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
       }),
       maxW,
     );
-    return rows.map((row) => row.map((size) => ({ size, x: album[k++] })));
+    // смещение ряда — без k++ в замыкании (React Compiler его не компилирует)
+    const starts = rows.map((_, r) => rows.slice(0, r).reduce((n, row) => n + row.length, 0));
+    return rows.map((row, r) => row.map((size, j) => ({ size, x: album[starts[r] + j] })));
   })();
 
   return (
@@ -368,7 +457,7 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
                           uris={uris}
                           w={size.w}
                           h={size.h}
-                          onLoadRatio={(r) => r > 0 && ratios.set(absUrl(xa.url), r)}
+                          onLoadRatio={(r) => r > 0 && rememberRatio(absUrl(xa.url), r)}
                           onPress={open(video ? p.onOpenVideo : p.onOpenImage, x)}
                           onLongPress={longPress}
                         >
@@ -437,7 +526,9 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
               </Pressable>
             ) : null}
             {a?.type === 'checklist' ? <Text style={{ color: muted, fontStyle: 'italic' }}>Чек-лист — откройте на сайте</Text> : null}
-            {text ? (
+            {call ? (
+              <CallCard s={call} own={own} time={timeOf(m.created_at)} fg={fg} muted={muted} accent={own ? fg : c.accent} onCallBack={p.onCallBack} />
+            ) : text ? (
               <View style={isMedia ? { paddingHorizontal: 12, paddingTop: 6 } : undefined}>
                 <LinkedText text={text} color={fg} linkColor={own ? fg : c.accent} mentionColor={own ? fg : c.accent} onLongPress={longPress} />
               </View>
@@ -460,7 +551,8 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
             </Pressable>
           </View>
         ) : null}
-        {onMedia ? null : <View style={isMedia ? { paddingHorizontal: 12, paddingBottom: 6 } : undefined}>{meta}</View>}
+        {/* у звонка время уже в карточке */}
+        {onMedia || call ? null : <View style={isMedia ? { paddingHorizontal: 12, paddingBottom: 6 } : undefined}>{meta}</View>}
       </Pressable>
       )}
 
@@ -492,7 +584,7 @@ export const MessageBubble = memo(function MessageBubble(p: Props) {
       ) : null}
     </Animated.View>
   );
-});
+}
 
 export function DaySeparator({ label }: { label: string }) {
   const c = useColors();
@@ -539,6 +631,10 @@ const styles = StyleSheet.create({
     borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.45)',
   },
   file: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 200, maxWidth: 260 },
+  call: { flexDirection: 'row', alignItems: 'center', gap: 14, minWidth: 210, paddingVertical: 2 },
+  callSub: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
+  callBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  serviceLine: { fontSize: 12.5, lineHeight: 17, textAlign: 'center', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, overflow: 'hidden' },
   fileIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   replyIcon: { position: 'absolute', right: 4, top: 0, bottom: 0, justifyContent: 'center' },
   upload: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, minWidth: 180 },

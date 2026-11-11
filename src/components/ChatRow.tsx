@@ -1,12 +1,22 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { Avatar, type IconName } from '@/components/ui';
 import { plural, shortWhen } from '@/lib/format';
 import { tap } from '@/lib/hooks';
 import { useColors } from '@/lib/theme';
 import type { ChatItem } from '@/lib/types';
+
+// Открытой свайпом может быть одна строка (как в Telegram): начали тянуть другую — прежняя
+// возвращается на место. Общая на «Чаты» и «Архив»: экран один на виду.
+let openRow: SwipeableMethods | null = null;
+
+/** Закрыть строку, открытую свайпом (список начали листать). */
+export function closeOpenRow() {
+  openRow?.close();
+  openRow = null;
+}
 
 export const chatTitle = (c: ChatItem) => (c.is_group ? c.title || 'Группа' : c.other_user?.name || 'Чат');
 
@@ -30,12 +40,13 @@ export function ChatAvatar({ chat, size = 52 }: { chat: ChatItem; size?: number 
 export type RowAction = 'read' | 'pin' | 'mute' | 'delete' | 'archive' | 'reply';
 
 /** Кнопка под строкой при свайпе — круглая цветная с подписью, как в Telegram. */
-function SwipeBtn({ icon, label, color, onPress }: { icon: IconName; label: string; color: string; onPress: () => void }) {
+/** mci — значок из MaterialCommunityIcons вместо Ionicons (закреп — тот же, что у закреплённой строки). */
+function SwipeBtn({ icon, mci, label, color, onPress }: { icon?: IconName; mci?: 'pin' | 'pin-off'; label: string; color: string; onPress: () => void }) {
   const c = useColors();
   return (
     <Pressable onPress={onPress} style={styles.swipeBtn} accessibilityLabel={label}>
       <View style={[styles.swipeCircle, { backgroundColor: color }]}>
-        <Ionicons name={icon} size={22} color="#fff" />
+        {mci ? <MaterialCommunityIcons name={mci} size={24} color="#fff" /> : <Ionicons name={icon!} size={22} color="#fff" />}
       </View>
       <Text style={{ color: c.textMuted, fontSize: 11, marginTop: 4 }} numberOfLines={1}>
         {label}
@@ -61,6 +72,7 @@ export const ChatRow = memo(function ChatRow({
   archived?: boolean;
 }) {
   const c = useColors();
+  const swipe = useRef<SwipeableMethods>(null);
   const m = chat.last_message;
   const unread = chat.unread_count > 0;
   const act = (a: RowAction, close: () => void) => () => {
@@ -69,7 +81,15 @@ export const ChatRow = memo(function ChatRow({
   };
   return (
     <ReanimatedSwipeable
+      ref={swipe}
       enabled={!!onAction}
+      onSwipeableOpenStartDrag={() => {
+        if (openRow && openRow !== swipe.current) openRow.close();
+        openRow = swipe.current;
+      }}
+      onSwipeableClose={() => {
+        if (openRow === swipe.current) openRow = null;
+      }}
       friction={1.6}
       overshootLeft={false}
       overshootRight={false}
@@ -79,7 +99,7 @@ export const ChatRow = memo(function ChatRow({
         <View style={styles.swipeRow}>
           {unread ? <SwipeBtn icon="chatbubble" label="Прочитать" color="#6b7280" onPress={act('read', sw.close)} /> : null}
           <SwipeBtn icon="arrow-undo" label="Ответить" color="#0e7490" onPress={act('reply', sw.close)} />
-          <SwipeBtn icon="pin" label={chat.is_pinned ? 'Открепить' : 'Закрепить'} color={c.accentFill} onPress={act('pin', sw.close)} />
+          <SwipeBtn mci={chat.is_pinned ? 'pin-off' : 'pin'} label={chat.is_pinned ? 'Открепить' : 'Закрепить'} color={c.accentFill} onPress={act('pin', sw.close)} />
         </View>
       )}
       renderRightActions={(_p, _t, sw) => (

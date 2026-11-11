@@ -1,22 +1,22 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useNavigation } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { fetchFolders, useChatActions } from '@/components/ChatActions';
-import { ArchiveRow, ChatAvatar, ChatRow, chatTitle } from '@/components/ChatRow';
+import { ArchiveRow, ChatRow, closeOpenRow } from '@/components/ChatRow';
 import { ChatView, type ChatParams } from '@/components/ChatView';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { ChatListSkeleton } from '@/components/Skeleton';
-import { Avatar, Empty, ErrorState, IconButton, Sheet, type IconName } from '@/components/ui';
+import { Avatar, Empty, ErrorState, IconButton, Sheet } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useCached } from '@/lib/cache';
-import { loadChats, patchChat, removeChat, resortChats, sortChats, useChats } from '@/lib/chats';
+import { loadChats, patchChat, removeChat, sortChats, useChats } from '@/lib/chats';
 import { tap, useStableCallback } from '@/lib/hooks';
 import { openChat, openDm } from '@/lib/nav';
+import { fetchFolderChats, preloadTabs } from '@/lib/prefetch';
 import { useOnline } from '@/lib/net';
-import { useSettings, type ChatSort } from '@/lib/settings';
 import { useColors } from '@/lib/theme';
 import { shortWhen } from '@/lib/format';
 import type { ChatItem, FoundMessage, UserShort } from '@/lib/types';
@@ -24,18 +24,16 @@ import { socket } from '@/lib/ws';
 
 type Filter = 'all' | 'dm' | 'groups' | number; // number — id папки
 
-const SORTS: { key: ChatSort; label: string; icon: IconName }[] = [
-  { key: 'activity', label: 'По активности', icon: 'time-outline' },
-  { key: 'unread', label: 'Сначала непрочитанные', icon: 'mail-unread-outline' },
-  { key: 'name', label: 'По имени', icon: 'text-outline' },
-];
 
 export default function Chats() {
   const c = useColors();
+  const navigation = useNavigation();
+  // остальные вкладки — заранее, в фоне: первое нажатие на них не ждёт создания экрана
+  useEffect(() => {
+    preloadTabs(navigation as unknown as Parameters<typeof preloadTabs>[0]);
+  }, [navigation]);
   const { user } = useAuth();
   const { chats, total, loaded, loading, hasMore, error, archivedCount, archivedUnread } = useChats();
-  const { chatSort, update: updateSettings } = useSettings();
-  const [sortMenu, setSortMenu] = useState(false);
   const [picked, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [found, setFound] = useState<{ users: UserShort[]; chats: any[]; messages: FoundMessage[] } | null>(null);
@@ -78,7 +76,7 @@ export default function Chats() {
     mutate: mutateFolder,
   } = useCached(
     typeof filter === 'number' ? `folder_${filter}` : null,
-    () => api<{ chats: ChatItem[] }>(`/messenger/api/folders/${filter}/chats/`).then((r) => r.chats),
+    () => fetchFolderChats(filter as number),
     true,
   );
 
@@ -125,13 +123,12 @@ export default function Chats() {
   const open = (id: number, msg?: number) => (split ? setPane({ id: String(id), msg: msg ? String(msg) : undefined }) : openChat(id, msg));
   const openUserChat = (userId: number) => (split ? setPane({ id: 'u', user: String(userId) }) : openDm(userId));
   const onOpenRow = useStableCallback((ch: ChatItem) => open(ch.id));
-  const pinned = chats.filter((x) => x.is_pinned);
   const visible = useMemo(() => {
     if (filter === 'dm') return chats.filter((x) => !x.is_group);
     if (filter === 'groups') return chats.filter((x) => x.is_group);
     if (typeof filter === 'number') {
       const live = new Map(chats.map((x) => [x.id, x]));
-      // сервер отдаёт папку в порядке добавления — сортируем как общий список (закреп, выбранный порядок)
+      // сервер отдаёт папку в порядке добавления — сортируем как общий список (закреп, непрочитанные)
       return sortChats((folderChats ?? []).map((x) => live.get(x.id) ?? x));
     }
     return chats;
@@ -176,40 +173,6 @@ export default function Chats() {
 
   const header = (
     <View>
-      {pinned.length && filter === 'all' ? (
-        <>
-          <Text style={[styles.section, { color: c.textMuted }]}>Закреплённые</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingHorizontal: 16 }}>
-            {pinned.map((ch) => (
-              <Pressable
-                key={ch.id}
-                onPress={() => open(ch.id)}
-                onLongPress={() => {
-                  tap();
-                  actions.onMenu(ch);
-                }}
-                delayLongPress={300}
-                style={({ pressed }) => [styles.pinCard, { backgroundColor: c.surface, borderColor: c.border }, pressed && { opacity: 0.7 }]}
-              >
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                  <ChatAvatar chat={ch} size={36} />
-                  {ch.unread_count ? (
-                    <View style={[styles.pinBadge, { backgroundColor: c.accentFill }]}>
-                      <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{ch.unread_count}</Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text numberOfLines={1} style={{ color: c.text, fontWeight: '700', marginTop: 10 }}>
-                  {chatTitle(ch)}
-                </Text>
-                <Text numberOfLines={1} style={{ color: c.textMuted, fontSize: 12, marginTop: 2 }}>
-                  {ch.last_message?.content || ' '}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </>
-      ) : null}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
         {tabs.map((t) => {
           const active = t.key === filter;
@@ -255,9 +218,10 @@ export default function Chats() {
         </View>
         <Text style={[styles.brandText, { color: c.textMuted }]}>CHATCOM</Text>
 
-        <Pressable style={{ marginLeft: 'auto' }} onPress={() => router.navigate('/(tabs)/settings')} accessibilityLabel="Профиль">
-          <Avatar size={34} url={user?.avatar_url} letter={(user?.full_name || user?.username || '?')[0]} seed={user?.id} />
-        </Pressable>
+        {/* «Новый чат» — на месте своего аватара; профиль и так во вкладке «Настройки» */}
+        <View style={{ marginLeft: 'auto' }}>
+          <IconButton name="create-outline" filled size={40} label="Новый чат" onPress={() => setNewMenu(true)} />
+        </View>
       </View>
       <OfflineBanner />
       {!online && netUp ? (
@@ -265,13 +229,6 @@ export default function Chats() {
           Нет соединения… {netDetail}
         </Text>
       ) : null}
-      <View style={styles.titleRow}>
-        <Text style={[styles.title, { color: c.text }]}>Сообщения</Text>
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          <IconButton name="swap-vertical" size={44} label="Сортировка" onPress={() => setSortMenu(true)} />
-          <IconButton name="create-outline" filled size={44} label="Новый чат" onPress={() => setNewMenu(true)} />
-        </View>
-      </View>
       <View style={[styles.search, { backgroundColor: c.surface }]}>
         <Ionicons name="search" size={18} color={c.textMuted} />
         <TextInput
@@ -354,6 +311,8 @@ export default function Chats() {
         </ScrollView>
       ) : (
         <FlatList
+          // начали листать — открытая свайпом строка закрывается (как в Telegram)
+          onScrollBeginDrag={closeOpenRow}
           data={visible}
           keyExtractor={(x) => String(x.id)}
           keyboardShouldPersistTaps="handled"
@@ -409,20 +368,6 @@ export default function Chats() {
       {/* долгое нажатие — предпросмотр и действия; свайп «Ответить» — быстрый ответ */}
       {actions.ui}
       <Sheet
-        visible={sortMenu}
-        onClose={() => setSortMenu(false)}
-        title="Сортировка"
-        actions={SORTS.map((x) => ({
-          label: x.label,
-          icon: x.key === chatSort ? 'checkmark' : x.icon,
-          onPress: () => {
-            if (x.key === chatSort) return;
-            updateSettings({ chatSort: x.key }); // сначала настройка: resortChats читает её
-            resortChats();
-          },
-        }))}
-      />
-      <Sheet
         visible={newMenu}
         onClose={() => setNewMenu(false)}
         title="Новый чат"
@@ -441,12 +386,8 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 8 },
   brand: { width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   brandText: { marginLeft: 8, fontSize: 12, fontWeight: '700', letterSpacing: 3 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginTop: 12 },
-  title: { fontSize: 30, fontWeight: '800' },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginTop: 16, marginBottom: 4, paddingHorizontal: 14, height: 44, borderRadius: 14 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginTop: 12, marginBottom: 4, paddingHorizontal: 14, height: 44, borderRadius: 14 },
   section: { fontSize: 12, marginLeft: 16, marginTop: 16, marginBottom: 8 },
-  pinCard: { width: 158, padding: 12, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
-  pinBadge: { minWidth: 20, height: 20, borderRadius: 6, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
   tabs: { paddingHorizontal: 12, marginTop: 12, gap: 4 },
   tab: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8, paddingVertical: 10, borderBottomWidth: 2, borderBottomColor: 'transparent' },
   tabCount: { borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1 },

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { memo, useMemo, useState } from 'react';
+import { memo, useDeferredValue, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { RowsSkeleton } from '@/components/Skeleton';
@@ -48,11 +48,15 @@ export default function Contacts() {
   const [q, setQ] = useState('');
   const [refreshing, setRefreshing] = useState(false);
 
+  // строка поиска на человека — один раз на список, а не на каждую букву
+  const haystack = useMemo(() => (users ?? []).map((u) => `${u.full_name} ${u.username} ${u.department}`.toLowerCase()), [users]);
+  // фильтр отстаёт от поля ввода: буква появляется сразу, список догоняет
+  const dq = useDeferredValue(q);
   const list = useMemo(() => {
-    const s = q.trim().toLowerCase().replace(/^@/, '');
+    const s = dq.trim().toLowerCase().replace(/^@/, '');
     if (!users || !s) return users ?? [];
-    return users.filter((u) => `${u.full_name} ${u.username} ${u.department}`.toLowerCase().includes(s));
-  }, [users, q]);
+    return users.filter((_, i) => haystack[i].includes(s));
+  }, [users, haystack, dq]);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top']}>

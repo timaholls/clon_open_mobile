@@ -32,16 +32,17 @@ export default function NewGroup() {
     if (!title.trim()) return Alert.alert('Название группы', 'Введите название.');
     if (!selected.size) return Alert.alert('Участники', 'Выберите хотя бы одного участника.');
     setBusy(true);
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       const r = await api('/messenger/api/create-group/', { json: { title: title.trim(), description: description.trim(), participants: [...selected] } });
       loadChats();
       // пока ждали ответа, окно могли закрыть — тогда replace заменил бы сами вкладки
       if (navigation.isFocused()) router.replace({ pathname: '/chat/[id]', params: { id: String(r.chat.id) } });
-    } catch (e: any) {
+    })().catch((e: any) => {
       Alert.alert('Группа не создана', e.message);
-    } finally {
+    }).finally(() => {
       setBusy(false);
-    }
+    });
   };
 
   const input = [styles.input, { backgroundColor: c.surface, borderColor: c.border, color: c.text }];

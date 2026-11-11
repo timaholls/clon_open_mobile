@@ -3,9 +3,10 @@ import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AttachmentsTabs } from '@/components/AttachmentsTabs';
+import { ChatQuickActions } from '@/components/ChatQuickActions';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { Bone, RowsSkeleton, Skeleton } from '@/components/Skeleton';
 import { Avatar, Button, Card, ErrorState, Row, ScreenHeader, SectionLabel, Sheet, type SheetAction } from '@/components/ui';
@@ -43,6 +44,8 @@ const AUTO_DELETE = [
   { key: '30d', label: '30 дней' },
 ];
 
+/** Участников за раз: «Показать ещё» добавляет столько же. */
+const MEMBERS_PAGE = 30;
 const ROLE: Record<string, string> = { creator: 'создатель', admin: 'админ', member: '' };
 
 export default function GroupInfo() {
@@ -59,11 +62,10 @@ export default function GroupInfo() {
   const [toAdd, setToAdd] = useState<Set<number>>(new Set());
   const [edit, setEdit] = useState<{ title: string; description: string } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [more, setMore] = useState(0);
+  const [membersShown, setMembersShown] = useState(MEMBERS_PAGE);
   const [avatarMenu, setAvatarMenu] = useState(false);
   const [invite, setInvite] = useState('');
   const [autoMenu, setAutoMenu] = useState(false);
-  const lastH = useRef(0);
   const selfDestroyed = useRef(false);
   const memberIds = useMemo(() => new Set(info?.members.map((m) => m.id)), [info]);
 
@@ -265,108 +267,103 @@ export default function GroupInfo() {
         }
       />
       <OfflineBanner />
-      <ScrollView
-        contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
-        scrollEventThrottle={100}
-        onScroll={({ nativeEvent: e }) => {
-          // у низа — следующая порция медиа; по высоте контента — не чаще раза на порцию
-          if (e.contentSize.height !== lastH.current && e.contentOffset.y + e.layoutMeasurement.height > e.contentSize.height - 600) {
-            lastH.current = e.contentSize.height;
-            setMore((n) => n + 1);
-          }
-        }}
-      >
-        {title ? (
-          <View style={{ alignItems: 'center' }}>
-            <Pressable onPress={canManage ? () => setAvatarMenu(true) : undefined} disabled={!canManage} accessibilityLabel="Фото группы">
-              <Avatar size={96} url={avatarUrl} thumb={avatarThumb} letter={title[0]} seed={Number(id)} />
-              {canManage ? (
-                <View style={[styles.cam, { backgroundColor: c.accentFill, borderColor: c.bg }]}>
-                  <Ionicons name="camera" size={16} color="#fff" />
-                </View>
-              ) : null}
-            </Pressable>
-            <Text style={[styles.name, { color: c.text }]}>{title}</Text>
-            {info ? (
-              <Text style={{ color: c.textMuted, marginTop: 4 }}>{membersLabel(info.members.length)}</Text>
-            ) : (
-              // место под «N участников» — без сдвига, когда придут данные
-              <Skeleton>
-                <Bone w={90} h={14} style={{ marginTop: 7 }} />
-              </Skeleton>
-            )}
-            {info?.chat_description ? <Text style={{ color: c.text, marginTop: 10, textAlign: 'center' }}>{info.chat_description}</Text> : null}
-            {/* звонок всем участникам группы */}
-            <View style={{ alignSelf: 'stretch', flexDirection: 'row', gap: 10, marginTop: 18 }}>
-              <View style={{ flex: 1 }}>
-                <Button title="Аудиозвонок" kind="secondary" onPress={() => startCall({ chat_id: Number(id) }, false, { name: title })} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Button title="Видеозвонок" kind="secondary" onPress={() => startCall({ chat_id: Number(id) }, true, { name: title })} />
-              </View>
-            </View>
-          </View>
-        ) : null}
-
-        {info ? (
+      {/* экран целиком — список вложений, всё о группе — его шапка (виртуализация сетки медиа) */}
+      <AttachmentsTabs
+        path={`${base}/group-chat-attachments/${id}/`}
+        header={
           <>
-            <SectionLabel>Настройки</SectionLabel>
-            <Card>
-              {canManage ? <Row icon="link-outline" label="Ссылка-приглашение" onPress={openInvite} /> : null}
-              <Row icon="timer-outline" label="Автоудаление сообщений" value={autoLabel} onPress={() => setAutoMenu(true)} />
-              {info.can_manage_group_auto_delete_for_all ? (
-                <Row
-                  icon="people-outline"
-                  label="Удалять у всех"
-                  right={
-                    <Switch
-                      value={!!info.group_auto_delete_for_all}
-                      onValueChange={(v) => setAutoDelete(autoKey, v)}
-                      trackColor={{ true: c.accentFill }}
+            {title ? (
+              <View style={{ alignItems: 'center' }}>
+                <Pressable onPress={canManage ? () => setAvatarMenu(true) : undefined} disabled={!canManage} accessibilityLabel="Фото группы">
+                  <Avatar size={96} url={avatarUrl} thumb={avatarThumb} letter={title[0]} seed={Number(id)} />
+                  {canManage ? (
+                    <View style={[styles.cam, { backgroundColor: c.accentFill, borderColor: c.bg }]}>
+                      <Ionicons name="camera" size={16} color="#fff" />
+                    </View>
+                  ) : null}
+                </Pressable>
+                <Text style={[styles.name, { color: c.text }]}>{title}</Text>
+                {info ? (
+                  <Text style={{ color: c.textMuted, marginTop: 4 }}>{membersLabel(info.members.length)}</Text>
+                ) : (
+                  // место под «N участников» — без сдвига, когда придут данные
+                  <Skeleton>
+                    <Bone w={90} h={14} style={{ marginTop: 7 }} />
+                  </Skeleton>
+                )}
+                {info?.chat_description ? <Text style={{ color: c.text, marginTop: 10, textAlign: 'center' }}>{info.chat_description}</Text> : null}
+                {/* как в профиле: звонок всем участникам (аудио — видео включат в звонке), звук, поиск, ещё */}
+                <View style={{ alignSelf: 'stretch' }}>
+                  <ChatQuickActions chatId={Number(id)} isGroup onCall={() => startCall({ chat_id: Number(id) }, false, { name: title })} />
+                </View>
+              </View>
+            ) : null}
+
+            {info ? (
+              <>
+                <SectionLabel>Настройки</SectionLabel>
+                <Card>
+                  {canManage ? <Row icon="link-outline" label="Ссылка-приглашение" onPress={openInvite} /> : null}
+                  <Row icon="timer-outline" label="Автоудаление сообщений" value={autoLabel} onPress={() => setAutoMenu(true)} />
+                  {info.can_manage_group_auto_delete_for_all ? (
+                    <Row
+                      icon="people-outline"
+                      label="Удалять у всех"
+                      right={
+                        <Switch
+                          value={!!info.group_auto_delete_for_all}
+                          onValueChange={(v) => setAutoDelete(autoKey, v)}
+                          trackColor={{ true: c.accentFill }}
+                        />
+                      }
                     />
-                  }
-                />
+                  ) : null}
+                </Card>
+              </>
+            ) : null}
+
+            <SectionLabel>Участники</SectionLabel>
+            <Card>
+              {canManage ? <Row icon="person-add-outline" label="Добавить участников" onPress={() => setAdding(true)} /> : null}
+              {!info ? <RowsSkeleton count={5} avatar={40} rowStyle={styles.member} /> : null}
+              {/* порциями: в группе на сотни человек все строки разом открывали экран с задержкой */}
+              {sorted.slice(0, membersShown).map((m) => (
+                <Pressable
+                  key={m.id}
+                  onPress={() => setMember(m)}
+                  unstable_pressDelay={100}
+                  style={({ pressed }) => [styles.member, { borderBottomColor: c.border }, pressed && { opacity: 0.7 }]}
+                >
+                  <Avatar size={40} url={m.avatar_url} thumb={m.avatar_thumb_url} letter={m.avatar_letter} online={m.is_online} seed={m.id} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: c.text, fontWeight: '600' }} numberOfLines={1}>
+                      {m.name}
+                      {m.id === me?.id ? ' (вы)' : ''}
+                    </Text>
+                    <Text style={{ color: m.is_online ? c.accent : c.textMuted, fontSize: 12 }} numberOfLines={1}>
+                      {m.last_seen_text}
+                    </Text>
+                  </View>
+                  {ROLE[m.role] ? <Text style={{ color: c.accent, fontSize: 12 }}>{ROLE[m.role]}</Text> : null}
+                </Pressable>
+              ))}
+              {sorted.length > membersShown ? (
+                <Row icon="chevron-down-outline" label={`Показать ещё (${sorted.length - membersShown})`} onPress={() => setMembersShown((n) => n + MEMBERS_PAGE)} />
               ) : null}
             </Card>
+
+            <SectionLabel>Вложения</SectionLabel>
           </>
-        ) : null}
-
-        <SectionLabel>Участники</SectionLabel>
-        <Card>
-          {canManage ? <Row icon="person-add-outline" label="Добавить участников" onPress={() => setAdding(true)} /> : null}
-          {!info ? <RowsSkeleton count={5} avatar={40} rowStyle={styles.member} /> : null}
-          {sorted.map((m) => (
-            <Pressable
-              key={m.id}
-              onPress={() => setMember(m)}
-              unstable_pressDelay={100}
-              style={({ pressed }) => [styles.member, { borderBottomColor: c.border }, pressed && { opacity: 0.7 }]}
-            >
-              <Avatar size={40} url={m.avatar_url} thumb={m.avatar_thumb_url} letter={m.avatar_letter} online={m.is_online} seed={m.id} />
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: c.text, fontWeight: '600' }} numberOfLines={1}>
-                  {m.name}
-                  {m.id === me?.id ? ' (вы)' : ''}
-                </Text>
-                <Text style={{ color: m.is_online ? c.accent : c.textMuted, fontSize: 12 }} numberOfLines={1}>
-                  {m.last_seen_text}
-                </Text>
-              </View>
-              {ROLE[m.role] ? <Text style={{ color: c.accent, fontSize: 12 }}>{ROLE[m.role]}</Text> : null}
-            </Pressable>
-          ))}
-        </Card>
-
-        <SectionLabel>Вложения</SectionLabel>
-        <AttachmentsTabs path={`${base}/group-chat-attachments/${id}/`} more={more} />
-
-        {info ? (
-          <View style={{ marginTop: 24, gap: 10 }}>
-            <Button title="Выйти из группы" kind="danger" onPress={leave} />
-            {role === 'creator' ? <Button title="Удалить группу у всех" kind="danger" onPress={destroy} /> : null}
-          </View>
-        ) : null}
-      </ScrollView>
+        }
+        footer={
+          info ? (
+            <View style={{ marginTop: 24, gap: 10 }}>
+              <Button title="Выйти из группы" kind="danger" onPress={leave} />
+              {role === 'creator' ? <Button title="Удалить группу у всех" kind="danger" onPress={destroy} /> : null}
+            </View>
+          ) : null
+        }
+      />
 
       <Sheet
         visible={avatarMenu}

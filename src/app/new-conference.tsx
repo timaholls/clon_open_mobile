@@ -56,7 +56,8 @@ export default function NewConference() {
     if (when === 'custom' && !at) return Alert.alert('Время', 'Введите дату и время в виде 24.10 14:30.');
     if (when === 'now' && !callsAvailable()) return Alert.alert('Звонки недоступны', lkUnavailable);
     setBusy(true);
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       const r = await api<{ call: Call }>('/messenger/api/calls/conferences/', {
         json: { title: title.trim() || 'Конференция', user_ids: [...selected], scheduled_at: at ? at.toISOString() : null, video },
       });
@@ -66,11 +67,11 @@ export default function NewConference() {
         router.back();
         Alert.alert('Конференция запланирована', `Начало ${dayTime(r.call.scheduled_at)}. Участникам отправлены приглашения.`);
       } else if (joinCall(r.call.id, { name: r.call.title })) router.replace('/call');
-    } catch (e: any) {
+    })().catch((e: any) => {
       Alert.alert('Конференция не создана', e.message);
-    } finally {
+    }).finally(() => {
       setBusy(false);
-    }
+    });
   };
 
   const input = [styles.input, { backgroundColor: c.surface, borderColor: c.border, color: c.text }];

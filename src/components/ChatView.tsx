@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { router, useFocusEffect, useIsFocused, useNavigation } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -21,18 +21,19 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChatPicker } from '@/components/ChatPicker';
 import { ChatWallpaper } from '@/components/ChatWallpaper';
 import { Composer, type ComposerHandle, type PickedFile } from '@/components/Composer';
-import { DaySeparator, MessageBubble } from '@/components/MessageBubble';
+import { DaySeparator, MessageBubble, loadImageRatios } from '@/components/MessageBubble';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { HeaderSkeleton, MessagesSkeleton } from '@/components/Skeleton';
 import { StickerPanel, panelHeight } from '@/components/StickerPanel';
 import { FocusMenu, MenuCard, MenuDivider, MenuItem, type Anchor } from '@/components/FocusMenu';
 import { DownloadIndicator, Gallery, VideoModal, shareAttachment, type GalleryAction, type GalleryItem } from '@/components/media';
-import { Avatar, Empty, ErrorState, IconButton, Sheet, type SheetAction } from '@/components/ui';
+import { Avatar, Empty, ErrorState, Sheet, type SheetAction } from '@/components/ui';
 import { absUrl, api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { MSG_CACHE_LIMIT, getCached, readCached, setCached, useCached } from '@/lib/cache';
 import { startCall } from '@/lib/calls';
-import { clearChatsViewing, patchChat, removeChat, setChatsViewing, useChatsSelector } from '@/lib/chats';
+import { MSG_CACHE_LIMIT, getCached, persist, readCached, setCached, useCached } from '@/lib/cache';
+import { onChatCommand } from '@/lib/chatCommands';
+import { clearChatsViewing, patchChat, setChatsViewing, useChatsSelector } from '@/lib/chats';
 import { albumRun, newAlbumId, sendGif, sendSticker, type Gif, type Sticker } from '@/lib/compose';
 import { dayLabel, membersLabel, presence, sameDay } from '@/lib/format';
 import { forwardText, forwardsFile, sendMessage, targetOfChat, type Target } from '@/lib/messages';
@@ -63,13 +64,6 @@ let lastTemp = -Infinity;
 const tempId = () => (lastTemp = Math.max(Date.now() - 1e13, lastTemp + 1));
 /** «Удалить у всех» сервер разрешает только в течение часа. */
 const sentWithinHour = (m: Message) => Date.now() - new Date(m.created_at).getTime() < 3600_000;
-const AUTO_DELETE = [
-  { key: 'never', label: 'Никогда' },
-  { key: '1d', label: '1 день' },
-  { key: '7d', label: '7 дней' },
-  { key: '14d', label: '14 дней' },
-  { key: '30d', label: '30 дней' },
-];
 
 const byOrder = (a: Message, b: Message) => (a.pending === b.pending ? a.id - b.id : a.pending ? 1 : -1);
 const dim = ({ pressed }: { pressed: boolean }) => ({ opacity: pressed ? 0.7 : 1 });
@@ -80,7 +74,8 @@ const replyLabel = (m: Message) => m.content || (m.is_sticker ? 'Стикер' :
 /** Снимок чата в кэше (msg_<id>): шапка и последние подтверждённые сообщения — открытие без ожидания сети. */
 type ChatCache = { chat: ChatInfo; messages: Message[]; hasMore: boolean };
 
-export type ChatParams = { id: string; user?: string; msg?: string };
+/** search — открыть сразу с поиском по диалогу («поиск» в профиле, когда чата под ним нет). */
+export type ChatParams = { id: string; user?: string; msg?: string; search?: string };
 
 /**
  * Экран переписки. Отдельным экраном (маршрут chat/[id]) на телефоне и правой колонкой рядом
@@ -142,7 +137,6 @@ export function ChatView({
     closeMenu();
     setTimeout(fn, 250);
   };
-  const [headerMenu, setHeaderMenu] = useState(false);
   const [typing, setTyping] = useState('');
   const [image, setImage] = useState<Message | null>(null);
   const [video, setVideo] = useState<string | null>(null);
@@ -153,7 +147,6 @@ export function ChatView({
   /** «Кто прочитал» — для своего сообщения в группе */
   const [readers, setReaders] = useState<Message | null>(null);
   const [forwardMany, setForwardMany] = useState<Message[] | null>(null);
-  const [autoDelSheet, setAutoDelSheet] = useState(false);
   /** очередь вернула отклонённый текст в черновик — поле ввода перечитывает его */
   const [draftRev, setDraftRev] = useState(0);
 
@@ -170,9 +163,9 @@ export function ChatView({
   const panelSV = useSharedValue(0);
   const lift = useSharedValue(0);
   const kbStyle = useAnimatedStyle(() => ({
-    paddingBottom: lift.value ? -kbHeight.value + panelSV.value : Math.max(-kbHeight.value, panelSV.value, insets.bottom - 8, 0),
+    paddingBottom: lift.get() ? -kbHeight.get() + panelSV.get() : Math.max(-kbHeight.get(), panelSV.get(), insets.bottom - 8, 0),
   }));
-  const panelStyle = useAnimatedStyle(() => ({ bottom: lift.value ? -kbHeight.value : 0 }));
+  const panelStyle = useAnimatedStyle(() => ({ bottom: lift.get() ? -kbHeight.get() : 0 }));
   const composerRef = useRef<ComposerHandle>(null);
   const closePanel = useCallback(() => {
     panelSV.set(0);
@@ -307,21 +300,20 @@ export function ChatView({
   // ---------- загрузка ----------
   const load = useCallback(async () => {
     setError('');
-    try {
-      const r = params.user
-        ? await api(`/messenger/api/chat-data/${params.user}/`, { query: { per_page: PAGE } })
-        : await api(`/messenger/api/chat-data-by-id/${params.id}/`, { query: { per_page: PAGE } });
-      const { messages: list, ...info } = r.chat;
-      setChat(info);
-      // снимок из кэша заменяем (удалённое с тех пор уйдёт); без него на экране только сообщения
-      // этого сеанса — их сливаем, иначе отправленное до ответа пропало бы
-      upsert(list, seeded.current && !netDone.current);
-      setHasMore(r.pagination.has_more);
-      netDone.current = true;
-      setLoaded(true);
-    } catch (e: any) {
-      setError(e.message || 'Не удалось открыть чат');
-    }
+    const url = params.user ? `/messenger/api/chat-data/${params.user}/` : `/messenger/api/chat-data-by-id/${params.id}/`;
+    // цепочкой, а не try/catch: условия внутри try React Compiler пока не компилирует
+    await api(url, { query: { per_page: PAGE } })
+      .then((r) => {
+        const { messages: list, ...info } = r.chat;
+        setChat(info);
+        // снимок из кэша заменяем (удалённое с тех пор уйдёт); без него на экране только сообщения
+        // этого сеанса — их сливаем, иначе отправленное до ответа пропало бы
+        upsert(list, seeded.current && !netDone.current);
+        setHasMore(r.pagination.has_more);
+        netDone.current = true;
+        setLoaded(true);
+      })
+      .catch((e: any) => setError(e.message || 'Не удалось открыть чат'));
   }, [params.id, params.user, upsert]);
 
   useEffect(() => {
@@ -350,17 +342,18 @@ export function ChatView({
       const wasDetached = detachedRef.current;
       detachedRef.current = false;
       setDetached(false);
-      try {
+      // без try…finally: React Compiler такой try пока не компилирует
+      await (async () => {
         const r = await api<{ messages: Message[]; has_more: boolean }>(`/messenger/api/chat-messages/${chatId}/`, { query: { per_page: PAGE } });
         const known = new Set(msgsRef.current.map((m) => m.id));
         // нет пересечения — пропущено больше страницы: дыру в истории не оставляем
         const gap = force || (msgsRef.current.some((m) => !m.pending) && !r.messages.some((m) => known.has(m.id)));
         upsert(r.messages, gap);
         if (gap) setHasMore(r.has_more);
-      } catch {
+      })().catch(() => {
         detachedRef.current = wasDetached;
         setDetached(wasDetached);
-      }
+      });
     },
     [chatId, upsert],
   );
@@ -376,30 +369,30 @@ export function ChatView({
   const fetchOlder = async () => {
     if (olderBusy.current) return false;
     olderBusy.current = true;
-    try {
-      // на экране может быть снимок из кэша, который первая загрузка заменит: ждём её, а не отвечаем
-      // «больше нет» (jumpTo показал бы «сообщение удалено»); рефы обновляются после коммита
-      if (!netDone.current) {
-        await firstLoad.current;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      const oldest = msgsRef.current.find((m) => !m.pending);
-      if (!netDone.current || !hasMoreRef.current || !oldest) return false;
-      setLoadingOlder(true);
-      const r = await api(`/messenger/api/load-older-messages/${chatId}/`, { query: { before_message_id: oldest.id, per_page: PAGE } });
-      // рефы — сразу, не дожидаясь рендера: следующий круг jumpTo пойдёт дальше
-      const known = new Set(msgsRef.current.map((m) => m.id));
-      msgsRef.current = [...r.messages.filter((m: Message) => !known.has(m.id)), ...msgsRef.current];
-      hasMoreRef.current = r.has_more;
-      upsert(r.messages);
-      setHasMore(r.has_more);
-      return r.messages.length > 0;
-    } catch {
-      return false;
-    } finally {
-      olderBusy.current = false;
-      setLoadingOlder(false);
+    // без try…finally: React Compiler такой try пока не компилирует
+    const ok = await fetchOlderPage().catch(() => false);
+    olderBusy.current = false;
+    setLoadingOlder(false);
+    return ok;
+  };
+  const fetchOlderPage = async () => {
+    // на экране может быть снимок из кэша, который первая загрузка заменит: ждём её, а не отвечаем
+    // «больше нет» (jumpTo показал бы «сообщение удалено»); рефы обновляются после коммита
+    if (!netDone.current) {
+      await firstLoad.current;
+      await new Promise((r) => setTimeout(r, 50));
     }
+    const oldest = msgsRef.current.find((m) => !m.pending);
+    if (!netDone.current || !hasMoreRef.current || !oldest) return false;
+    setLoadingOlder(true);
+    const r = await api(`/messenger/api/load-older-messages/${chatId}/`, { query: { before_message_id: oldest.id, per_page: PAGE } });
+    // рефы — сразу, не дожидаясь рендера: следующий круг jumpTo пойдёт дальше
+    const known = new Set(msgsRef.current.map((m) => m.id));
+    msgsRef.current = [...r.messages.filter((m: Message) => !known.has(m.id)), ...msgsRef.current];
+    hasMoreRef.current = r.has_more;
+    upsert(r.messages);
+    setHasMore(r.has_more);
+    return r.messages.length > 0;
   };
   // Пока страница грузится, второй вызов ждёт её же, а не отвечает «больше нет» (jumpTo счёл бы, что сообщения нет).
   const olderP = useRef<Promise<boolean>>(Promise.resolve(false));
@@ -421,6 +414,25 @@ export function ChatView({
       };
     }, [chatId]),
   );
+
+  // ---------- команды с экранов профиля и группы (lib/chatCommands) ----------
+  useEffect(
+    () =>
+      onChatCommand((cmd) => {
+        if (cmd.chatId !== chatId) return;
+        if (cmd.type === 'search') setSearch({ q: '', results: [], busy: false });
+        else if (cmd.type === 'cleared') setMessages([]);
+        else if (cmd.type === 'muted') setChat((x) => x && { ...x, is_muted: cmd.muted });
+        else if (cmd.type === 'autoDelete') setChat((x) => x && { ...x, auto_delete_after: cmd.value });
+      }),
+    [chatId],
+  );
+  // открыли с ?search=1 — сразу поиск по диалогу
+  const [searchOpened, setSearchOpened] = useState(false);
+  if (params.search && !searchOpened) {
+    setSearchOpened(true);
+    setSearch({ q: '', results: [], busy: false });
+  }
 
   // ---------- события сокета ----------
   useEffect(() => {
@@ -622,13 +634,14 @@ export function ChatView({
   /** Отправка с оптимистичным пузырём; при ошибке — пузырь убираем и честно говорим. */
   const deliver = async (pending: Message, run: () => Promise<Message>, onFail?: () => void) => {
     showPending(pending);
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       replacePending(pending, await run());
-    } catch (e: any) {
+    })().catch((e: any) => {
       dropPending([pending.id]);
       if (e instanceof UploadCancelled) return; // отменили сами — не ошибка
       Alert.alert('Не отправлено', e.message || 'Проверьте соединение', onFail ? [{ text: 'Отмена', style: 'cancel' }, { text: 'Повторить', onPress: onFail }] : undefined);
-    }
+    });
   };
 
   const sendText = (text: string) => {
@@ -673,19 +686,22 @@ export function ChatView({
         setMessages((p) => p.map((x) => (x.id === pending.id ? { ...x, progress } : x))),
       );
       uploads.current.set(pending.id, up.abort);
-      try {
-        replacePending(pending, await up.promise);
+      // без try…finally: React Compiler такой try пока не компилирует
+      const err: any = await up.promise.then(
+        (msg) => void replacePending(pending, msg),
+        (e) => e ?? new Error(),
+      );
+      uploads.current.delete(pending.id);
+      if (!err) {
         first = false;
-      } catch (e: any) {
-        dropPending([pending.id]);
-        if (e instanceof UploadCancelled) continue; // отменили этот — остальные идут дальше
-        // остальные не шлём: альбом пришёл бы с дырой
-        dropPending(pendings.slice(i + 1).map((x) => x.id));
-        Alert.alert('Не отправлено', e.message || 'Проверьте соединение');
-        return;
-      } finally {
-        uploads.current.delete(pending.id);
+        continue;
       }
+      dropPending([pending.id]);
+      if (err instanceof UploadCancelled) continue; // отменили этот — остальные идут дальше
+      // остальные не шлём: альбом пришёл бы с дырой
+      dropPending(pendings.slice(i + 1).map((x) => x.id));
+      Alert.alert('Не отправлено', err.message || 'Проверьте соединение');
+      return;
     }
   };
   const uploads = useRef(new Map<number, () => void>());
@@ -720,7 +736,8 @@ export function ChatView({
     const list = forwardMsg ? [forwardMsg] : forwardMany ?? [];
     setForwardMsg(null);
     setForwardMany(null);
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       const t = targetOfChat(dest, myId);
       // альбом уходит альбомом: у пересланных свой общий album_id (исходный сервер не переносит)
       const albums = new Map<string, string>();
@@ -735,10 +752,17 @@ export function ChatView({
         if (onOpenChat) onOpenChat({ id: String(dest.id) });
         else router.replace({ pathname: '/chat/[id]', params: { id: String(dest.id) } });
       }
-    } catch (e: any) {
+    })().catch((e: any) => {
       Alert.alert('Не переслано', e.message);
-    }
+    });
   };
+
+  /** Трубка в карточке звонка — тот же звонок, что из шапки: собеседнику или в группу. */
+  const onCallBack = useStableCallback((video: boolean) => {
+    const name = head?.title || head?.other_user?.name || '';
+    if (isGroup) startCall({ chat_id: chatId }, video, { name });
+    else if (head?.other_user) startCall({ user_id: head.other_user.id }, video, { name: head.other_user.name, avatar: head.other_user.avatar_thumb_url || head.other_user.avatar_url });
+  });
 
   // ---------- строки ленты ----------
   const rows = useMemo(() => {
@@ -750,7 +774,8 @@ export function ChatView({
       if (newDay) out.push({ kind: 'day', key: `d${m.created_at.slice(0, 10)}${m.key ?? m.id}`, label: dayLabel(m.created_at) });
       // альбом — одной строкой: ключ, день и подпись автора — по первому сообщению
       const n = albumRun(messages, i);
-      out.push({ kind: 'msg', m, showSender: isGroup && (newDay || prev.sender_id !== m.sender_id), ...(n > 1 ? { album: messages.slice(i, i + n) } : {}) });
+      // после серой плашки «… добавил(а) …» автор снова подписан — серия прервалась
+      out.push({ kind: 'msg', m, showSender: isGroup && (newDay || prev.sender_id !== m.sender_id || !!prev.service), ...(n > 1 ? { album: messages.slice(i, i + n) } : {}) });
       i += n - 1;
     }
     return out.reverse(); // список перевёрнут: свежее снизу
@@ -783,7 +808,7 @@ export function ChatView({
     a.push({ label: 'Переслать', icon: 'arrow-redo-outline', onPress: () => (album ? setForwardMany(album) : setForwardMsg(m)) });
     if (!album && m.attachment && m.attachment.type !== 'link' && m.attachment.type !== 'checklist' && m.attachment.url)
       a.push({ label: 'Сохранить / поделиться', icon: 'download-outline', onPress: () => openFile(m) });
-    if (m.is_own && !m.has_attachment) a.push({ label: 'Изменить', icon: 'create-outline', onPress: () => (setReplyTo(null), setEditing(m)) });
+    if (m.is_own && !m.has_attachment && !m.service) a.push({ label: 'Изменить', icon: 'create-outline', onPress: () => (setReplyTo(null), setEditing(m)) });
     const pinnedId = chat?.pinned_message?.id;
     a.push({ label: pinnedId === m.id ? 'Открепить' : 'Закрепить', icon: 'pin-outline', onPress: () => pinMessage(pinnedId === m.id ? null : m) });
 
@@ -854,6 +879,9 @@ export function ChatView({
   const openFile = (m: Message) => shareAttachment(m.attachment!, m.id).catch((e) => Alert.alert('Не удалось открыть файл', e.message));
 
   // ---------- переход к сообщению (ответ, поиск) ----------
+  const extraData = useMemo(() => [highlight, selected], [highlight, selected]);
+  // пропорции старых фото без размеров — с диска, чтобы пузыри сразу встали нужной формы
+  useEffect(loadImageRatios, []);
   const rowsRef = useRef(rows);
   useEffect(() => {
     rowsRef.current = rows;
@@ -873,20 +901,22 @@ export function ChatView({
     if (!msgsRef.current.some((m) => m.id === id) && netDone.current) {
       // далеко (поиск ищет по всей истории): не листаем сотни страниц, а берём окно, которое
       // кончается на нём, и показываем его вместо ленты — со свежими оно не стыкуется
-      try {
-        const r = await api<{ messages: Message[]; has_more: boolean }>(`/messenger/api/load-older-messages/${chatId}/`, {
-          query: { before_message_id: id + 1, per_page: PAGE },
-        });
-        if (r.messages.some((m) => m.id === id)) {
+      // цепочкой, а не try/catch: условия внутри try React Compiler пока не компилирует
+      const failed = await api<{ messages: Message[]; has_more: boolean }>(`/messenger/api/load-older-messages/${chatId}/`, {
+        query: { before_message_id: id + 1, per_page: PAGE },
+      }).then(
+        (r) => {
+          if (!r.messages.some((m) => m.id === id)) return false;
           detachedRef.current = true;
           setDetached(true);
           hasMoreRef.current = r.has_more;
           setHasMore(r.has_more);
           setMessages((p) => [...r.messages.map(normalize), ...p.filter((x) => x.pending)].sort(byOrder));
-        }
-      } catch (e: any) {
-        return Alert.alert('Не удалось открыть сообщение', e.message);
-      }
+          return false;
+        },
+        (e: any) => (Alert.alert('Не удалось открыть сообщение', e.message), true),
+      );
+      if (failed) return;
     }
     setTimeout(() => {
       const index = rows.length ? rowsRef.current.findIndex((r) => rowHas(r, id)) : -1;
@@ -899,11 +929,11 @@ export function ChatView({
 
   // открыли из поиска по всем чатам — после загрузки прыгаем к найденному сообщению (один раз)
   const jumpedTo = useRef<string | null>(null);
+  const jumpLater = useEffectEvent((id: number) => setTimeout(() => jumpTo(id), 300));
   useEffect(() => {
     if (!params.msg || !loaded || jumpedTo.current === params.msg) return;
     jumpedTo.current = params.msg;
-    setTimeout(() => jumpTo(Number(params.msg)), 300);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    jumpLater(Number(params.msg));
   }, [params.msg, loaded]);
   // Постоянные ссылки для memo-пузырей: иначе каждое «печатает…» перерисовывало всю ленту.
   const onOpenVideo = useStableCallback((m: Message) => setVideo(absUrl(m.attachment?.url)));
@@ -980,8 +1010,13 @@ export function ChatView({
     // окно старой истории — не «последние сообщения»: в кэш не пишем, иначе им открывался бы чат
     if (!chat || !loaded || detached) return;
     const saved = messages.filter((m) => !m.pending);
-    setCached(`msg_${chat.id}`, { chat, messages: saved.slice(-MSG_CACHE_LIMIT), hasMore: hasMore || saved.length > MSG_CACHE_LIMIT } satisfies ChatCache);
+    // на диск — после ухода из чата (persist ниже) или при сворачивании: не посреди прокрутки
+    setCached(`msg_${chat.id}`, { chat, messages: saved.slice(-MSG_CACHE_LIMIT), hasMore: hasMore || saved.length > MSG_CACHE_LIMIT } satisfies ChatCache, 'deferred');
   }, [chat, messages, hasMore, loaded, detached]);
+  const cachedChatId = chat?.id;
+  useEffect(() => {
+    if (cachedChatId) return () => persist(`msg_${cachedChatId}`);
+  }, [cachedChatId]);
 
   // ---------- шапка ----------
   const u = head?.other_user;
@@ -998,11 +1033,6 @@ export function ChatView({
         ? 'заметки для себя'
         : presence(u);
 
-  // личный — собеседнику, группа — всем участникам
-  const callChat = (video: boolean) => {
-    if (head?.is_group) startCall({ chat_id: head.id }, video, { name: title || 'Группа' });
-    else if (u) startCall({ user_id: u.id }, video, { name: u.name, avatar: u.avatar_thumb_url || u.avatar_url });
-  };
   const openInfo = () => {
     if (!head) return;
     if (head.is_group) go({ pathname: '/group/[id]', params: { id: String(head.id) } });
@@ -1010,75 +1040,8 @@ export function ChatView({
     else if (u) openUser(u.is_self ? myId : u.id);
   };
 
-  const headerActions: SheetAction[] = head
-    ? [
-        {
-          label: head.is_group ? 'Информация о группе' : head.other_user?.is_self ? 'Медиа, файлы и ссылки' : 'Открыть профиль',
-          icon: head.other_user?.is_self ? 'images-outline' : 'person-outline',
-          onPress: openInfo,
-        },
-        // поле ввода прячется — и панель эмодзи под ним
-        { label: 'Найти в диалоге', icon: 'search-outline', onPress: () => (closePanel(), setSearch({ q: '', results: [], busy: false })) },
-        // в группе автоудаление настраивается на экране группы (там и «удалять у всех»)
-        ...(!head.is_group
-          ? [
-              {
-                label: `Автоудаление: ${AUTO_DELETE.find((o) => o.key === (chat?.auto_delete_after ?? 'never'))?.label.toLowerCase() ?? 'никогда'}`,
-                icon: 'timer-outline' as const,
-                onPress: () => setAutoDelSheet(true),
-              },
-            ]
-          : []),
-        {
-          label: muted ? 'Включить уведомления' : 'Отключить уведомления',
-          icon: muted ? 'notifications-outline' : 'notifications-off-outline',
-          onPress: () =>
-            api(`/messenger/api/mute-chat/${head.id}/`, { json: { mute: !muted } })
-              .then((r) => {
-                setChat((x) => x && { ...x, is_muted: r.is_muted });
-                patchChat(head.id, { is_muted: r.is_muted });
-              })
-              .catch((e) => Alert.alert('Ошибка', e.message)),
-        },
-        {
-          label: 'Очистить историю',
-          icon: 'brush-outline',
-          danger: true,
-          onPress: () =>
-            Alert.alert('Очистить историю?', 'Сообщения удалятся только у вас.', [
-              { text: 'Отмена', style: 'cancel' },
-              {
-                text: 'Очистить',
-                style: 'destructive',
-                onPress: () =>
-                  api(`/messenger/api/delete-chat-history/${head.id}/`, { method: 'POST' })
-                    .then(() => setMessages([]))
-                    .catch((e) => Alert.alert('Ошибка', e.message)),
-              },
-            ]),
-        },
-        {
-          label: 'Удалить чат',
-          icon: 'trash-outline',
-          danger: true,
-          onPress: () =>
-            Alert.alert('Удалить чат?', 'Чат скроется у вас и вернётся с новым сообщением.', [
-              { text: 'Отмена', style: 'cancel' },
-              {
-                text: 'Удалить',
-                style: 'destructive',
-                onPress: () =>
-                  api(`/messenger/api/delete-chat/${head.id}/`, { method: 'POST' })
-                    .then(() => {
-                      removeChat(head.id);
-                      if (navigation.isFocused()) onBack();
-                    })
-                    .catch((e) => Alert.alert('Ошибка', e.message)),
-              },
-            ]),
-        },
-      ]
-    : [];
+  // непрочитанные в остальных чатах — на кнопке «назад», как в Telegram
+  const unreadElsewhere = useChatsSelector((st) => st.chats.reduce((n, x) => (x.id === chatId || x.is_muted ? n : n + (x.unread_count || 0)), 0));
 
   if (error && !head)
     return (
@@ -1097,12 +1060,11 @@ export function ChatView({
   return (
     // колонкой на планшете верхний отступ уже дал экран списка
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={embedded ? [] : ['top']}>
-      <View style={[styles.header, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
-        <Pressable onPress={() => onBack()} hitSlop={10} style={dim} accessibilityLabel={embedded ? 'Закрыть чат' : 'Назад'}>
-          {/* колонкой на планшете — «закрыть», отдельным экраном — «назад» */}
-          <Ionicons name={embedded ? 'close' : 'chevron-back'} size={26} color={c.text} />
-        </Pressable>
-        {search ? (
+      {search ? (
+        <View style={[styles.header, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
+          <Pressable onPress={() => onBack()} hitSlop={10} style={dim} accessibilityLabel={embedded ? 'Закрыть чат' : 'Назад'}>
+            <Ionicons name={embedded ? 'close' : 'chevron-back'} size={26} color={c.text} />
+          </Pressable>
           <TextInput
             autoFocus
             value={search.q}
@@ -1111,43 +1073,59 @@ export function ChatView({
             placeholderTextColor={c.textMuted}
             style={[styles.searchInput, { backgroundColor: c.surface2, color: c.text }]}
           />
-        ) : !head ? (
-          <HeaderSkeleton />
-        ) : (
-          <Pressable onPress={openInfo} style={({ pressed }) => [styles.headerInfo, dim({ pressed })]}>
-            {u?.is_self ? (
-              <Avatar icon="bookmark" size={40} />
-            ) : (
-              <Avatar size={40} url={head.is_group ? head.avatar_url : u?.avatar_url} thumb={head.is_group ? head.avatar_thumb_url : u?.avatar_thumb_url} letter={head.is_group ? head.avatar_letter : u?.avatar_letter} online={u?.status === 'Online'} seed={head.id} />
-            )}
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: c.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
-                {title}
-              </Text>
+          <Pressable onPress={() => setSearch(null)} hitSlop={10} style={dim}>
+            <Text style={{ color: c.accent, fontWeight: '600' }}>Готово</Text>
+          </Pressable>
+        </View>
+      ) : (
+        // Как в Telegram: «назад» с числом непрочитанных в других чатах, имя плашкой посередине,
+        // аватар справа. Звонок, звук, поиск и остальное — в профиле (тап по имени или аватару).
+        <View style={styles.header2}>
+          <Pressable
+            onPress={() => onBack()}
+            hitSlop={6}
+            accessibilityLabel={embedded ? 'Закрыть чат' : unreadElsewhere ? `Назад, непрочитанных ${unreadElsewhere}` : 'Назад'}
+            style={({ pressed }) => [styles.pill, styles.backPill, { backgroundColor: c.surface, borderColor: c.border, opacity: pressed ? 0.7 : 1 }]}
+          >
+            <Ionicons name={embedded ? 'close' : 'chevron-back'} size={24} color={c.text} />
+            {!embedded && unreadElsewhere ? (
+              <View style={[styles.backBadge, { backgroundColor: c.text }]}>
+                <Text style={{ color: c.bg, fontSize: 13, fontWeight: '700' }}>{unreadElsewhere > 999 ? '999+' : unreadElsewhere}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+          {!head ? (
+            <View style={[styles.pill, styles.titlePill, { backgroundColor: c.surface, borderColor: c.border }]}>
+              <HeaderSkeleton />
+            </View>
+          ) : (
+            <Pressable onPress={openInfo} style={({ pressed }) => [styles.pill, styles.titlePill, { backgroundColor: c.surface, borderColor: c.border, opacity: pressed ? 0.7 : 1 }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
+                <Text style={{ color: c.text, fontSize: 16, fontWeight: '700', flexShrink: 1 }} numberOfLines={1}>
+                  {title}
+                </Text>
+                {muted ? <Ionicons name="volume-mute" size={14} color={c.textMuted} /> : null}
+              </View>
               {subtitle ? (
                 <Text style={{ color: typing || u?.status === 'Online' ? c.accent : c.textMuted, fontSize: 12 }} numberOfLines={1}>
                   {subtitle}
                 </Text>
               ) : null}
-            </View>
-          </Pressable>
-        )}
-        {search ? (
-          <Pressable onPress={() => setSearch(null)} hitSlop={10} style={dim}>
-            <Text style={{ color: c.accent, fontWeight: '600' }}>Готово</Text>
-          </Pressable>
-        ) : head ? (
-          <>
-            {!u?.is_self ? (
-              <>
-                <IconButton name="call-outline" label="Аудиозвонок" onPress={() => callChat(false)} />
-                <IconButton name="videocam-outline" label="Видеозвонок" onPress={() => callChat(true)} />
-              </>
-            ) : null}
-            <IconButton name="ellipsis-horizontal" label="Действия" onPress={() => setHeaderMenu(true)} />
-          </>
-        ) : null}
-      </View>
+            </Pressable>
+          )}
+          {head ? (
+            <Pressable onPress={openInfo} accessibilityLabel={head.is_group ? 'Информация о группе' : 'Профиль'} style={dim}>
+              {u?.is_self ? (
+                <Avatar icon="bookmark" size={46} />
+              ) : (
+                <Avatar size={46} url={head.is_group ? head.avatar_url : u?.avatar_url} thumb={head.is_group ? head.avatar_thumb_url : u?.avatar_thumb_url} letter={head.is_group ? head.avatar_letter : u?.avatar_letter} online={u?.status === 'Online'} seed={head.id} />
+              )}
+            </Pressable>
+          ) : (
+            <View style={{ width: 46 }} />
+          )}
+        </View>
+      )}
 
       <OfflineBanner />
 
@@ -1208,10 +1186,13 @@ export function ChatView({
                   selected={selected.has(item.m.id)}
                   onToggleSelect={onToggleSelect}
                   onCancelUpload={onCancelUpload}
+                  onCallBack={onCallBack}
                 />
               )
             }
-            extraData={[highlight, selected]}
+            // тот же массив между рендерами: новый на каждый рендер («печатает…», кнопка «вниз»)
+            // заставлял список заново прогонять renderItem по всем смонтированным строкам
+            extraData={extraData}
             onScroll={(e) => onListScroll(e.nativeEvent.contentOffset.y)}
             scrollEventThrottle={100}
             onEndReached={() => loadOlder()}
@@ -1240,6 +1221,11 @@ export function ChatView({
             // читаемое не уезжает, когда снизу добавляется сообщение; у самого низа — плавно докручивает к новому
             maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 100 }}
             contentContainerStyle={{ paddingVertical: 8 }}
+            // по умолчанию держится ~21 экран пузырей, у каждого жест и анимация; 9 хватает на быстрый
+            // скролл без пустот. Пачки поменьше — меньше рывок JS-потока, когда доезжают новые строки.
+            initialNumToRender={15}
+            maxToRenderPerBatch={8}
+            windowSize={9}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           />
@@ -1461,7 +1447,6 @@ export function ChatView({
           ) : null
         }
       />
-      <Sheet visible={headerMenu} onClose={() => setHeaderMenu(false)} title="Действия" actions={headerActions} />
       <Gallery items={galleryItems} index={galleryIndex} onClose={() => setImage(null)} actions={galleryActions} />
       <VideoModal uri={video} onClose={() => setVideo(null)} />
       <ChatPicker
@@ -1483,26 +1468,17 @@ export function ChatView({
           <Text style={{ color: c.textMuted, paddingVertical: 12 }}>Пока никто не прочитал</Text>
         )}
       </Sheet>
-      <Sheet
-        visible={autoDelSheet}
-        onClose={() => setAutoDelSheet(false)}
-        title="Автоудаление сообщений"
-        actions={AUTO_DELETE.map((o) => ({
-          label: o.key === (chat?.auto_delete_after ?? 'never') ? `${o.label} ✓` : o.label,
-          icon: o.key === 'never' ? 'infinite-outline' : 'timer-outline',
-          onPress: () =>
-            api(`/messenger/api/chat/${chatId}/auto-delete/`, { json: { auto_delete_after: o.key } })
-              .then(() => setChat((x) => x && { ...x, auto_delete_after: o.key }))
-              .catch((e) => Alert.alert('Ошибка', e.message)),
-        }))}
-      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  headerInfo: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  header2: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 6 },
+  pill: { height: 46, borderRadius: 23, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  backPill: { flexDirection: 'row', gap: 4, paddingLeft: 8, paddingRight: 10, minWidth: 46 },
+  backBadge: { minWidth: 26, height: 22, borderRadius: 11, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
+  titlePill: { flex: 1, paddingHorizontal: 14 },
   searchInput: { flex: 1, height: 40, borderRadius: 12, paddingHorizontal: 12, fontSize: 15 },
   result: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   pinBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },

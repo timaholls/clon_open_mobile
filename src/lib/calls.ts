@@ -4,6 +4,18 @@ import { Alert, Platform } from 'react-native';
 import type { Participant, Room } from 'livekit-client';
 import { api } from './api';
 import { audioSession, lk, lkUnavailable, playRemoteAudio, type TrackRef } from './lk';
+import {
+  bindSystemCalls,
+  sysActive,
+  sysAnswer,
+  sysConnected,
+  sysDrop,
+  sysIncoming,
+  sysMute,
+  sysOutgoing,
+  sysSetServerId,
+  sysSpeaker,
+} from './syscall';
 import type { Call, CallStatus } from './types';
 import { socket } from './ws';
 
@@ -52,6 +64,8 @@ export type CallState = {
   reason: string | null;
   /** участники в комнате, я — первый */
   tiles: Tile[];
+  /** входящий показан системным экраном (CallKit / Telecom) — он и звонит, свой рингтон молчит */
+  system: boolean;
 };
 
 const IDLE: CallState = {
@@ -66,6 +80,7 @@ const IDLE: CallState = {
   reconnecting: false,
   reason: null,
   tiles: [],
+  system: false,
 };
 let state = IDLE;
 const subs = new Set<() => void>();
@@ -113,9 +128,22 @@ export function startCallService(userId: number) {
   if (unsub) stopCallService();
   myId = userId;
   unsub = socket.subscribe(onEvent);
+  // кнопки системного экрана; «Принять», нажатое до входа (холодный старт), придёт сейчас
+  bindSystemCalls({
+    answer: answerFromSystem,
+    end: (id) => {
+      if (id ? state.call?.id !== id : state.phase !== 'outgoing') return;
+      if (state.phase === 'incoming') declineCall();
+      else hangup();
+    },
+    mute: (m) => {
+      if (m !== state.muted && isCallActive()) toggleMute();
+    },
+  });
 }
 
 export function stopCallService() {
+  bindSystemCalls(null);
   unsub?.();
   unsub = null;
   // выход или смена сервера посреди звонка — собеседник не должен ждать в тишине
@@ -139,12 +167,34 @@ function ring(c: Call) {
   if (state.call?.id === c.id) return update(c);
   if (!lk || isMine(c) || isCallActive() || isOver(c) || c.status === 'scheduled' || c.my_state !== 'invited') return;
   begin({ phase: 'incoming', call: c, camera: c.video, speaker: c.video });
-  arm(RING_MS, () => finish(null));
+  arm(RING_MS, () => finish(null, 'unanswered'));
+  // сокет обогнал пуш (или пуша нет — iOS без VoIP-пуша): системный экран показываем сами
+  sysIncoming(c, callFace({ call: c, hint: null }).name).then((ok) => {
+    if (ok && state.call?.id === c.id && state.phase === 'incoming') set({ system: true });
+  });
+}
+
+/** «Принять» на системном экране — в т.ч. когда приложение было убито и ещё не знает о звонке. */
+async function answerFromSystem(id: string) {
+  if (state.call?.id === id) {
+    if (state.phase === 'incoming') acceptCall();
+    return;
+  }
+  if (isCallActive()) return void sysDrop('failed'); // ponytail: второй звонок во время разговора не берём
+  try {
+    const { call } = await api<{ call: Call }>(`${BASE}/${id}/`);
+    if (isCallActive()) return;
+    if (isOver(call) || call.my_state !== 'invited') return void sysDrop(isOver(call) ? 'remoteEnded' : 'answeredElsewhere');
+    begin({ phase: 'incoming', call, camera: call.video, speaker: call.video, system: true });
+    acceptCall();
+  } catch {
+    sysDrop('failed');
+  }
 }
 
 function update(c: Call) {
   // ответили или отклонили на другом моём устройстве — здесь перестаём звонить
-  if (state.phase === 'incoming' && c.my_state !== 'invited') return finish(null);
+  if (state.phase === 'incoming' && c.my_state !== 'invited') return finish(null, c.my_state === 'declined' ? 'declinedElsewhere' : 'answeredElsewhere');
   set({ call: c });
   if (state.phase === 'outgoing' && c.status === 'active') connected();
   else rebuild(); // имена участников
@@ -236,11 +286,13 @@ export async function startCall(target: CallTarget, video = false, hint?: CallHi
     return;
   }
   begin({ phase: 'outgoing', hint: hint ?? null, camera: video, speaker: video });
+  sysOutgoing(hint?.name || 'Звонок', video);
   router.navigate('/call');
   const my = seq;
   try {
     const j = await api<Joined>(`${BASE}/start/`, { json: { ...target, video } });
     if (my !== seq) return post(j.call, isMine(j.call) && j.call.status === 'ringing' ? 'cancel' : 'leave'); // пока ждали, положили трубку
+    sysSetServerId(j.call.id);
     set({ call: j.call });
     arm(RING_MS, () => hangup('Нет ответа'));
     await connectRoom(j, my);
@@ -254,6 +306,7 @@ export async function acceptCall() {
   if (!c || state.phase !== 'incoming') return;
   clearTimeout(timer);
   set({ phase: 'connecting' });
+  sysAnswer(); // ответили в приложении — система перестаёт звонить
   router.navigate('/call');
   await enter(`${BASE}/${c.id}/accept/`);
 }
@@ -267,6 +320,8 @@ export function joinCall(id: string, hint?: CallHint): boolean {
     return false;
   }
   begin({ phase: 'connecting', hint: hint ?? null });
+  sysOutgoing(hint?.name || 'Звонок', false);
+  sysSetServerId(id);
   enter(`${BASE}/${id}/join/`);
   return true;
 }
@@ -322,12 +377,15 @@ function connected() {
   // время сервера, но не в будущем: часы телефона могут спешить или отставать
   const at = state.startedAt ?? (Number.isFinite(t) ? Math.min(t, Date.now()) : Date.now());
   set({ phase: 'connected', startedAt: at });
+  sysConnected();
 }
 
 async function connectRoom(j: Joined, my: number) {
   const LK = lk!;
   audioOn = true;
-  await audioSession.start(state.speaker);
+  const system = sysActive();
+  await audioSession.start(state.speaker, system);
+  if (system && state.speaker) sysSpeaker(true);
   if (my !== seq) return;
   const r = new LK.Room({ adaptiveStream: true, dynacast: true });
   room = r; // до connect: «положить трубку» во время входа закроет и её
@@ -424,9 +482,11 @@ function rebuild() {
   set({ tiles: [tileOf(r.localParticipant, true), ...[...r.remoteParticipants.values()].map((p) => tileOf(p, false))] });
 }
 
-function finish(reason: string | null) {
+/** sys — почему кончился, для системного экрана (iOS пишет его в «Недавние»). */
+function finish(reason: string | null, sys: Parameters<typeof sysDrop>[0] = 'remoteEnded') {
   seq++;
   clearTimeout(timer);
+  sysDrop(sys);
   const r = room;
   room = null;
   if (r) {
@@ -450,6 +510,7 @@ function finish(reason: string | null) {
 export async function toggleMute() {
   const muted = !state.muted;
   set({ muted });
+  sysMute(muted);
   try {
     await room?.localParticipant.setMicrophoneEnabled(!muted);
   } catch {
@@ -477,5 +538,5 @@ export async function flipCamera() {
 export function toggleSpeaker() {
   const speaker = !state.speaker;
   set({ speaker });
-  if (audioOn) audioSession.setSpeaker(speaker);
+  if (!sysSpeaker(speaker) && audioOn) audioSession.setSpeaker(speaker);
 }

@@ -18,7 +18,7 @@ import {
   View,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { PickedFile } from '@/components/Composer';
 import { PhotoEditor } from '@/components/PhotoEditor';
 import type { IconName } from '@/components/ui';
@@ -75,8 +75,10 @@ async function compress(f: PickedFile): Promise<PickedFile> {
 export function SendPreview(p: Props) {
   return (
     <Modal visible={!!p.files?.length} animationType="slide" onRequestClose={p.onClose} statusBarTranslucent>
-      {/* Modal на Android — отдельное окно: жестам редактора нужен свой корень */}
-      <GestureHandlerRootView style={{ flex: 1 }}>{p.files?.length ? <Body {...p} files={p.files} /> : null}</GestureHandlerRootView>
+      {/* Modal на Android — отдельное окно: жестам редактора нужен свой корень, отступам — свой провайдер */}
+      <SafeAreaProvider>
+        <GestureHandlerRootView style={{ flex: 1 }}>{p.files?.length ? <Body {...p} files={p.files} /> : null}</GestureHandlerRootView>
+      </SafeAreaProvider>
     </Modal>
   );
 }
@@ -111,14 +113,15 @@ function Body(p: Props & { files: PickedFile[] }) {
   const send = async () => {
     if (busy) return;
     setBusy(true);
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       // по одному: параллельное декодирование нескольких 12-Мп фото упирается в память телефона
       const out: PickedFile[] = [];
       for (const f of items) out.push(hd ? f : await compress(f));
       p.onSend({ files: out, caption: caption.trim(), asAlbum: album && out.length > 1 });
-    } finally {
+    })().finally(() => {
       setBusy(false);
-    }
+    });
   };
 
   const hasPhoto = items.some(editable);

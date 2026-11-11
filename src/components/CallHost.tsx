@@ -37,7 +37,8 @@ export function CallHost() {
     return stopCallService;
   }, [uid, ready, sessionServer]);
 
-  useRingtone(call.phase === 'incoming');
+  // системный экран звонит сам (рингтон канала / CallKit) — второй звонок поверх не нужен
+  useRingtone(call.phase === 'incoming' && !call.system);
 
   if (call.phase === 'incoming' && call.call) return <Incoming call={call} />;
   if ((call.phase === 'outgoing' || call.phase === 'connecting' || call.phase === 'connected') && path !== '/call') {

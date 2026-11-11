@@ -1,14 +1,15 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
-import { useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AttachmentsTabs } from '@/components/AttachmentsTabs';
+import { ChatQuickActions } from '@/components/ChatQuickActions';
 import { ProfileSkeleton } from '@/components/Skeleton';
-import { Avatar, Button, Card, ErrorState, IconButton, Row, ScreenHeader, SectionLabel } from '@/components/ui';
+import { Avatar, ErrorState } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useCached } from '@/lib/cache';
 import { startCall } from '@/lib/calls';
-import { openChat, openDm } from '@/lib/nav';
+import { openDm } from '@/lib/nav';
 import { useColors } from '@/lib/theme';
 
 type Profile = {
@@ -29,96 +30,98 @@ export default function UserProfile() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
   const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
   const { data: p, error, reload } = useCached(`user_${id}`, () => api<Profile>(`/messenger/api/user-profile/${id}/`), true);
-  const [more, setMore] = useState(0);
-  const lastH = useRef(0);
 
-  // Профиль открыт из шапки этого же личного чата — возвращаемся в него, а не кладём вторую копию в стек.
-  const write = (u: Profile) => {
+  // Профиль открыт из шапки этого же личного чата — «сообщение» не нужно: назад и есть чат
+  const chatBelow = (u: Profile) => {
     const s = navigation.getState();
     const prev = s?.routes[s.index - 1];
     const pp = prev?.params as { id?: string; user?: string } | undefined;
-    if (prev?.name === 'chat/[id]' && (pp?.user === String(u.id) || (!!u.dm_chat_id && pp?.id === String(u.dm_chat_id)))) navigation.goBack();
-    else openDm(u.id);
+    return prev?.name === 'chat/[id]' && (pp?.user === String(u.id) || (!!u.dm_chat_id && pp?.id === String(u.dm_chat_id)));
   };
 
   return (
+    // как профиль в Telegram: без шапки — круглая «назад» поверх, крупный аватар, плитки действий
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
-      <ScreenHeader title={p?.is_self ? 'Избранное' : 'Профиль'} />
       {p ? (
-        <ScrollView
-          contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
-          scrollEventThrottle={100}
-          onScroll={({ nativeEvent: e }) => {
-            // у низа — следующая порция медиа; по высоте контента — не чаще раза на порцию
-            if (e.contentSize.height !== lastH.current && e.contentOffset.y + e.layoutMeasurement.height > e.contentSize.height - 600) {
-              lastH.current = e.contentSize.height;
-              setMore((n) => n + 1);
-            }
-          }}
-        >
-          <View style={{ alignItems: 'center' }}>
-            {p.is_self ? (
-              <Avatar size={104} icon="bookmark" />
-            ) : (
-              <Avatar size={104} url={p.avatar_url} letter={p.avatar_letter} online={p.status === 'Online'} seed={p.id} />
-            )}
-            <Text style={[styles.name, { color: c.text }]}>{p.is_self ? 'Избранное' : p.name}</Text>
-            <Text
-              style={{
-                color: p.status === 'Online' && !p.is_self ? c.accent : c.textMuted,
-                marginTop: 4,
-              }}
-            >
-              {p.is_self ? 'заметки для себя' : p.activity_label}
-            </Text>
-          </View>
-          {!p.is_self ? (
-            <View style={{ marginTop: 20, flexDirection: 'row', gap: 10 }}>
-              <View style={{ flex: 1 }}>
-                <Button title="Написать" onPress={() => write(p)} />
-              </View>
-              <IconButton name="call-outline" size={52} label="Аудиозвонок" onPress={() => startCall({ user_id: p.id }, false, { name: p.name, avatar: p.avatar_url })} />
-              <IconButton name="videocam-outline" size={52} label="Видеозвонок" onPress={() => startCall({ user_id: p.id }, true, { name: p.name, avatar: p.avatar_url })} />
-            </View>
-          ) : null}
-
-          {!p.is_self ? (
+        // экран целиком — список вложений, профиль — его шапка (виртуализация сетки медиа)
+        <AttachmentsTabs
+          path={`/messenger/api/chat-attachments/${p.id}/`}
+          groups={p.is_self ? undefined : p.shared_groups}
+          header={
             <>
-              <SectionLabel>Информация</SectionLabel>
-              <Card>
-                {p.username ? <Row icon="at-outline" label={p.username} /> : null}
-                <Row icon="business-outline" label={p.department || 'Отдел не указан'} />
-              </Card>
+              <View style={{ alignItems: 'center', paddingTop: 8 }}>
+                {p.is_self ? (
+                  <Avatar size={120} icon="bookmark" />
+                ) : (
+                  <Avatar size={120} url={p.avatar_url} letter={p.avatar_letter} seed={p.id} />
+                )}
+                <Text style={[styles.name, { color: c.text }]} numberOfLines={2}>
+                  {p.is_self ? 'Избранное' : p.name}
+                </Text>
+                <Text style={{ color: p.status === 'Online' && !p.is_self ? c.accent : c.textMuted, marginTop: 4, fontSize: 16 }}>
+                  {p.is_self ? 'заметки для себя' : p.activity_label}
+                </Text>
+              </View>
 
-              {p.shared_groups.length ? (
-                <>
-                  <SectionLabel>Общие группы</SectionLabel>
-                  <Card>
-                    {p.shared_groups.map((g) => (
-                      <Row key={g.id} icon="people-outline" label={g.title} onPress={() => openChat(g.id)} />
-                    ))}
-                  </Card>
-                </>
+              <ChatQuickActions
+                chatId={p.dm_chat_id}
+                userId={p.id}
+                isGroup={false}
+                onMessage={chatBelow(p) ? undefined : () => openDm(p.id)}
+                onCall={p.is_self ? undefined : () => startCall({ user_id: p.id }, false, { name: p.name, avatar: p.avatar_url })}
+              />
+
+              {!p.is_self ? (
+                <View style={[styles.info, { backgroundColor: c.surface }]}>
+                  {p.username ? (
+                    <>
+                      <Text style={[styles.infoLabel, { color: c.text }]}>имя пользователя</Text>
+                      <Text style={[styles.infoValue, { color: c.accent }]} selectable>
+                        @{p.username}
+                      </Text>
+                    </>
+                  ) : null}
+                  <View style={[p.username && styles.infoSep, { borderTopColor: c.border }]}>
+                    <Text style={[styles.infoLabel, { color: c.text }]}>отдел</Text>
+                    <Text style={[styles.infoValue, { color: p.department ? c.text : c.textMuted }]}>{p.department || 'не указан'}</Text>
+                  </View>
+                </View>
               ) : null}
+              <View style={{ height: 20 }} />
             </>
-          ) : null}
-
-          {/* у «Избранного» профиля нет, но вложения — свои, их и показываем */}
-          <SectionLabel>Вложения</SectionLabel>
-          <AttachmentsTabs path={`/messenger/api/chat-attachments/${p.id}/`} more={more} />
-        </ScrollView>
+          }
+        />
       ) : error ? (
         <ErrorState text={error} onRetry={reload} />
       ) : (
-        <View style={{ padding: 16 }}>
+        <View style={{ padding: 16, paddingTop: 72 }}>
           <ProfileSkeleton />
         </View>
       )}
+      {/* «назад» — круглой кнопкой поверх, шапки у профиля нет */}
+      {/* абсолютное положение отступ SafeAreaView не учитывает — сверху сами отступаем на строку состояния */}
+      <View style={[styles.backWrap, { top: insets.top }]} pointerEvents="box-none">
+        <Pressable
+          onPress={() => navigation.goBack()}
+          hitSlop={8}
+          accessibilityLabel="Назад"
+          style={({ pressed }) => [styles.back, { backgroundColor: c.surface, borderColor: c.border, opacity: pressed ? 0.7 : 1 }]}
+        >
+          <Ionicons name="chevron-back" size={24} color={c.text} />
+        </Pressable>
+      </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  name: { fontSize: 24, fontWeight: '800', marginTop: 14, textAlign: 'center' },
+  name: { fontSize: 28, fontWeight: '800', marginTop: 16, textAlign: 'center' },
+  info: { marginTop: 14, borderRadius: 18, paddingHorizontal: 16, paddingVertical: 12 },
+  infoLabel: { fontSize: 14 },
+  infoValue: { fontSize: 17, marginTop: 2, marginBottom: 2 },
+  infoSep: { borderTopWidth: StyleSheet.hairlineWidth, marginTop: 10, paddingTop: 10 },
+  backWrap: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: 16 },
+  back: { width: 44, height: 44, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
 });

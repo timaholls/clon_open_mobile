@@ -55,6 +55,15 @@ async function fetchWithTimeout(url: string, init: RequestInit, ms: number) {
   }
 }
 
+/** Отписка от пушей и выход на сервере. Вне компонента: import() React Compiler не компилирует,
+ *  а push импортируем лениво (он сам зависит от auth). */
+async function logoutOnServer(server: string) {
+  const { unregisterPush } = await import('./push');
+  await unregisterPush(); // до /logout/: отписка требует живой сессии
+  // POST /logout/ отвечает редиректом на HTML-страницу — результат не важен.
+  await fetchWithTimeout(`${server}/logout/`, { method: 'POST', headers: signHeaders('POST', '/logout/'), credentials: 'include' }, 15_000);
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { server, ready: settingsReady } = useSettings();
   const [user, setUserState] = useState<Me | null>(null);
@@ -129,13 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = async () => {
     // Сеть — в фоне: раньше выход ждал её, и на подвисшем сервере «Выйти» не делало ничего.
     // Кука сессии живёт в хранилище fetch, поэтому запросы уходят и после dropSession.
-    const server = getServer();
-    (async () => {
-      const { unregisterPush } = await import('./push');
-      await unregisterPush(); // до /logout/: отписка требует живой сессии
-      // POST /logout/ отвечает редиректом на HTML-страницу — результат не важен.
-      await fetchWithTimeout(`${server}/logout/`, { method: 'POST', headers: signHeaders('POST', '/logout/'), credentials: 'include' }, 15_000);
-    })().catch(() => {});
+    logoutOnServer(getServer()).catch(() => {});
     clearCache(); // пока скоуп ещё этого пользователя; при потере сессии (onAuthLost) кэш не трогаем
     dropSession();
   };

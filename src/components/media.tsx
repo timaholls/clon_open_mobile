@@ -4,7 +4,7 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { StatusBar } from 'expo-status-bar';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
@@ -124,12 +124,12 @@ function ZoomableImage({
 
   const reset = () => {
     'worklet';
-    scale.value = withTiming(1);
-    saved.value = 1;
-    x.value = withTiming(0);
-    y.value = withTiming(0);
-    sx.value = 0;
-    sy.value = 0;
+    scale.set(withTiming(1));
+    saved.set(1);
+    x.set(withTiming(0));
+    y.set(withTiming(0));
+    sx.set(0);
+    sy.set(0);
     runOnJS(report)(false);
   };
 
@@ -142,14 +142,14 @@ function ZoomableImage({
 
   const pinch = Gesture.Pinch()
     .onUpdate((e) => {
-      scale.value = Math.min(5, Math.max(1, saved.value * e.scale));
-      x.value = clamp(x.value, scale.value, W);
-      y.value = clamp(y.value, scale.value, H);
+      scale.set(Math.min(5, Math.max(1, saved.get() * e.scale)));
+      x.set(clamp(x.get(), scale.get(), W));
+      y.set(clamp(y.get(), scale.get(), H));
     })
     .onEnd(() => {
-      if (scale.value <= 1.02) reset();
+      if (scale.get() <= 1.02) reset();
       else {
-        saved.value = scale.value;
+        saved.set(scale.get());
         runOnJS(report)(true);
       }
     });
@@ -158,12 +158,12 @@ function ZoomableImage({
     .enabled(zoomed)
     .averageTouches(true)
     .onStart(() => {
-      sx.value = x.value;
-      sy.value = y.value;
+      sx.set(x.get());
+      sy.set(y.get());
     })
     .onUpdate((e) => {
-      x.value = clamp(sx.value + e.translationX, scale.value, W);
-      y.value = clamp(sy.value + e.translationY, scale.value, H);
+      x.set(clamp(sx.get() + e.translationX, scale.get(), W));
+      y.set(clamp(sy.get() + e.translationY, scale.get(), H));
     });
   // не увеличено — свайп вверх/вниз закрывает; уходит в сторону — отдаём листанию
   const dismiss = Gesture.Pan()
@@ -180,16 +180,16 @@ function ZoomableImage({
   const doubleTap = Gesture.Tap()
     .numberOfTaps(2)
     .onEnd(() => {
-      if (saved.value > 1) reset();
+      if (saved.get() > 1) reset();
       else {
-        scale.value = withTiming(2.5);
-        saved.value = 2.5;
+        scale.set(withTiming(2.5));
+        saved.set(2.5);
         runOnJS(report)(true);
       }
     });
 
   const style = useAnimatedStyle(() => ({
-    transform: [{ translateX: x.value }, { translateY: y.value + dismissY.value }, { scale: scale.value }],
+    transform: [{ translateX: x.get() }, { translateY: y.get() + dismissY.get() }, { scale: scale.get() }],
   }));
 
   return (
@@ -252,8 +252,8 @@ export function Gallery({
     setZoomed(false);
   }, [open, index, dismissY]);
 
-  const bg = useAnimatedStyle(() => ({ opacity: 1 - Math.min(Math.abs(dismissY.value) / 500, 0.7) }));
-  const chrome = useAnimatedStyle(() => ({ opacity: 1 - Math.min(Math.abs(dismissY.value) / 120, 1) }));
+  const bg = useAnimatedStyle(() => ({ opacity: 1 - Math.min(Math.abs(dismissY.get()) / 500, 0.7) }));
+  const chrome = useAnimatedStyle(() => ({ opacity: 1 - Math.min(Math.abs(dismissY.get()) / 120, 1) }));
   const list = shown?.items ?? [];
   const item = list[cur];
 
@@ -420,9 +420,9 @@ function ActiveAudio({ url, color, muted }: { url: string; color: string; muted:
     playing = player;
     player.play();
   };
+  const playLoaded = useEffectEvent(() => play());
   useEffect(() => {
-    if (st.isLoaded) play(); // первое нажатие уже было — играем сразу после загрузки
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (st.isLoaded) playLoaded(); // первое нажатие уже было — играем сразу после загрузки
   }, [st.isLoaded]);
   useEffect(
     () => () => {

@@ -7,7 +7,8 @@ import { getSettings } from './settings';
 // Память → диск → сеть. Скоуп = сервер + пользователь: чужие данные не читаются никогда.
 let scope = '';
 const mem = new Map<string, unknown>();
-const dirty = new Map<string, ReturnType<typeof setTimeout>>();
+// undefined — запись отложена до persist() или ухода в фон (снимок открытого чата)
+const dirty = new Map<string, ReturnType<typeof setTimeout> | undefined>();
 
 /** Сколько последних сообщений чата держать в снимке msg_<id> (офлайн-чтение). */
 export const MSG_CACHE_LIMIT = 300;
@@ -86,11 +87,18 @@ AppState.addEventListener('change', (s) => {
 export const getCached = <T>(key: string) => mem.get(key) as T | undefined;
 
 /** Память — сразу; диск — не чаще раза в 1,5 с на ключ (write синхронный, на JS-потоке).
- *  Снимок чата до 300 сообщений и меняется с каждым сообщением — ему раз в 5 с. */
-export function setCached(key: string, value: unknown, disk = true) {
+ *  'deferred' — диск только по persist() или при уходе приложения в фон: снимок открытого чата
+ *  (до 300 сообщений) меняется с каждым событием, и запись посреди прокрутки дёргала бы ленту. */
+export function setCached(key: string, value: unknown, disk: boolean | 'deferred' = true) {
   if (!scope) return;
   mem.set(key, value);
-  if (disk && !dirty.has(key)) dirty.set(key, setTimeout(() => write(key), key.startsWith('msg_') ? 5000 : 1500));
+  if (!disk || dirty.has(key)) return;
+  dirty.set(key, disk === 'deferred' ? undefined : setTimeout(() => write(key), 1500));
+}
+
+/** Отложенную ('deferred') запись — на диск через 1,5 с (экран закрыли — после анимации перехода). */
+export function persist(key: string) {
+  if (dirty.has(key) && dirty.get(key) === undefined) dirty.set(key, setTimeout(() => write(key), 1500));
 }
 
 export async function readCached<T>(key: string): Promise<T | undefined> {

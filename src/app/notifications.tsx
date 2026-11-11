@@ -6,9 +6,10 @@ import { Card, ErrorState, Row, ScreenHeader, SectionLabel } from '@/components/
 import { api } from '@/lib/api';
 import { cacheScope, setCached, useCached } from '@/lib/cache';
 import { useSettings } from '@/lib/settings';
+import { fetchNotifSettings, type NotifChannels } from '@/lib/prefetch';
 import { useColors } from '@/lib/theme';
 
-type Channels = { mobile: boolean; web_push: boolean; telegram: boolean; bitrix: boolean };
+type Channels = NotifChannels;
 const LABELS: { key: keyof Channels; label: string; icon: any }[] = [
   { key: 'mobile', label: 'На телефон (это приложение)', icon: 'phone-portrait-outline' },
   { key: 'web_push', label: 'В браузере', icon: 'globe-outline' },
@@ -19,7 +20,7 @@ const LABELS: { key: keyof Channels; label: string; icon: any }[] = [
 export default function Notifications() {
   const c = useColors();
   const s = useSettings();
-  const q = useCached('notif', () => api<{ settings: Channels }>('/messenger/api/notification-settings/').then((r) => r.settings));
+  const q = useCached('notif', fetchNotifSettings); // загрузчик общий с прогревом при запуске
   // переключения пользователя — поверх загруженного: оптимистично и с откатом при ошибке
   const [own, setOwn] = useState<Channels | null>(null);
   const ch = own ?? q.data;

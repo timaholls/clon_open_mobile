@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { AppState, Keyboard, Modal, Platform, StyleSheet, Text, View } from 'react-native';
 import { FullWindowOverlay } from 'react-native-screens';
 import { Button } from '@/components/ui';
@@ -32,12 +32,13 @@ export function AppLock({ active }: { active: boolean }) {
   const unlock = useCallback(async () => {
     if (busy) return;
     setBusy(true);
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       const r = await LocalAuthentication.authenticateAsync({ promptMessage: 'Вход в ChatCom', cancelLabel: 'Отмена' });
       if (r.success) setLocked(false);
-    } finally {
+    })().finally(() => {
       setBusy(false);
-    }
+    });
   }, [busy]);
 
   // холодный старт с включённой блокировкой; дальше блокирует только возврат из фона
@@ -69,6 +70,7 @@ export function AppLock({ active }: { active: boolean }) {
   // запрос биометрии сразу — но один раз на блокировку: окно Face ID само делает приложение
   // неактивным, и после «Отмены» запрос иначе повторялся бы по кругу (дальше — кнопкой)
   const prompted = useRef(false);
+  const unlockOnce = useEffectEvent(() => unlock());
   useEffect(() => {
     if (!locked) {
       prompted.current = false;
@@ -77,9 +79,8 @@ export function AppLock({ active }: { active: boolean }) {
     Keyboard.dismiss(); // на iOS клавиатура в своём окне — осталась бы над замком и печатала в поле под ним
     if (!hidden && !prompted.current) {
       prompted.current = true;
-      unlock();
+      unlockOnce();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locked, hidden]);
 
   if (!enabled || (!locked && !hidden)) return null;

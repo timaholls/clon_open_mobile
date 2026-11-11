@@ -39,7 +39,9 @@ yarn-error.*
 # generated native folders
 /ios
 /android
-
+.env
+.claude
+.expo
 # IDE / python
 .idea/
 .venv/

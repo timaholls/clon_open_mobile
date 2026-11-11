@@ -74,9 +74,9 @@ function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: 
   // реакции — за верхним краем. Переносит Fabric сам: View из одних отступов он схлопывает.
   const shown = useSharedValue(0);
   useEffect(() => {
-    if (ready) shown.value = withTiming(1, { duration: 180 });
+    if (ready) shown.set(withTiming(1, { duration: 180 }));
   }, [ready, shown]);
-  const pop = useAnimatedStyle(() => ({ opacity: shown.value, transform: [{ scale: 0.8 + 0.2 * shown.value }] }));
+  const pop = useAnimatedStyle(() => ({ opacity: shown.get(), transform: [{ scale: 0.8 + 0.2 * shown.get() }] }));
 
   // Раскладка: [реакции] [элемент] [меню]. Элемент — ровно в рамке настоящего (anchor), а не
   // по высоте копии: копия могла разойтись по высоте, и меню наезжало на сообщение.

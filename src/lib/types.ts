@@ -11,6 +11,17 @@ export type Attachment = MediaFields & { url: string | null; name: string; type:
 
 export type Reaction = { emoji: string; count: number; includes_me: boolean };
 
+/** Служебное сообщение (сервер, messenger/service_messages.py); content — тот же смысл текстом. */
+export type MessageService =
+  | { type: 'call'; call_id: string; kind: 'direct' | 'group'; video: boolean; status: 'ended' | 'missed' | 'declined' | 'cancelled'; duration: number }
+  | {
+      type: 'group_created' | 'member_added' | 'member_joined' | 'member_removed' | 'member_left';
+      actor_id: number;
+      actor_name: string;
+      user_ids: number[];
+      user_names: string[];
+    };
+
 export type Message = {
   id: number;
   content: string;
@@ -31,6 +42,8 @@ export type Message = {
   album_id?: string | null;
   /** стикер: картинка без пузыря (type image, content '') */
   is_sticker?: boolean;
+  /** звонок (карточка в пузыре) или состав группы (серая плашка по центру) */
+  service?: MessageService | null;
   /** только на клиенте: ещё не подтверждено сервером */
   pending?: boolean;
   /** только на клиенте: доля загруженного файла (0..1) у отправляемого вложения */

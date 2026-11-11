@@ -12,7 +12,6 @@ export const SERVERS: readonly { url: string; label: string }[] = [
 
 export type ThemeMode = 'system' | 'dark' | 'light';
 /** порядок списка чатов (user-chats?sort=); закреплённые всегда первыми */
-export type ChatSort = 'activity' | 'unread' | 'name';
 
 export const THEMES: { key: ThemeMode; label: string }[] = [
   { key: 'dark', label: 'Тёмное' },
@@ -40,10 +39,9 @@ type Settings = {
   wallpaperUri: string;
   /** множитель размера текста в пузырях, один из FONT_SCALES */
   messageFontScale: number;
-  chatSort: ChatSort;
 };
 
-const DEFAULTS: Settings = { server: SERVERS[0].url, theme: 'dark', sound: true, vibration: true, lock: false, diskCache: true, voiceRate: 1, wallpaper: 'none', wallpaperUri: '', messageFontScale: 1, chatSort: 'activity' };
+const DEFAULTS: Settings = { server: SERVERS[0].url, theme: 'dark', sound: true, vibration: true, lock: false, diskCache: true, voiceRate: 1, wallpaper: 'none', wallpaperUri: '', messageFontScale: 1 };
 const KEY = 'chatcom.settings';
 
 // Модульная копия — чтобы api.ts (не React) знал текущий сервер.

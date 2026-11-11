@@ -5,7 +5,6 @@ import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, Share
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { Avatar, Button, Empty, ErrorState, IconButton } from '@/components/ui';
-import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useCached } from '@/lib/cache';
 import { callsAvailable, isOver, joinCall, startCall } from '@/lib/calls';
@@ -15,13 +14,12 @@ import { lkUnavailable } from '@/lib/lk';
 import { getServer } from '@/lib/settings';
 import { useColors, type Colors } from '@/lib/theme';
 import type { Call } from '@/lib/types';
+import { fetchCallHistory, fetchConferences, type CallsPage } from '@/lib/prefetch';
 import { socket } from '@/lib/ws';
 
-const BASE = '/messenger/api/calls';
-const PAGE = 30;
-type Page = { calls: Call[]; has_more: boolean };
-const fetchHistory = (offset: number) => api<Page>(`${BASE}/history/`, { query: { limit: PAGE, offset } });
-const fetchConferences = () => api<{ conferences: Call[] }>(`${BASE}/conferences/`).then((r) => r.conferences);
+type Page = CallsPage;
+// загрузчики — общие с прогревом при запуске (lib/prefetch): в кэше тот же вид данных
+const fetchHistory = fetchCallHistory;
 
 /** Звонки: «Недавние» — история, «Конференции» — запланированные и идущие. */
 export default function Calls() {

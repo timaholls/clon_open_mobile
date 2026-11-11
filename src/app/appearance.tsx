@@ -54,16 +54,17 @@ export default function Appearance() {
     const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1 });
     if (r.canceled || !r.assets[0]) return;
     setBusy(true);
-    try {
+    // без try…finally: React Compiler такой try пока не компилирует
+    await (async () => {
       const uri = await saveWallpaper(r.assets[0]);
       const old = s.wallpaperUri;
       s.update({ wallpaper: 'custom', wallpaperUri: uri });
       if (old !== uri) removeWallpaperFile(old);
-    } catch (e: any) {
+    })().catch((e: any) => {
       Alert.alert('Фон не сохранён', e?.message || 'Не удалось обработать фото');
-    } finally {
+    }).finally(() => {
       setBusy(false);
-    }
+    });
   };
 
   const reset = () => {

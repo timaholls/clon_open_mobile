@@ -4,7 +4,7 @@ import Animated, { SlideInDown } from 'react-native-reanimated';
 import { NetImage } from '@/components/NetImage';
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ActivityIndicator, Keyboard, Modal, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { absUrl } from '@/lib/api';
 import { useColors } from '@/lib/theme';
 
@@ -129,6 +129,20 @@ export function IconButton({
 export type SheetAction = { label: string; icon: IconName; onPress: () => void; danger?: boolean };
 
 /** Нижняя шторка действий — как «Действия» в прототипе. */
+/** Сама шторка: нижний отступ — по окну Modal (внутри своего SafeAreaProvider). */
+function SheetPanel({ children }: { children: ReactNode }) {
+  const c = useColors();
+  const insets = useSafeAreaInsets();
+  return (
+    <Animated.View
+      entering={SlideInDown.springify(350).dampingRatio(1)}
+      style={[styles.sheet, { marginTop: 'auto', backgroundColor: c.surface, paddingBottom: insets.bottom + 12 }]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 export function Sheet({
   visible,
   onClose,
@@ -143,14 +157,21 @@ export function Sheet({
   children?: ReactNode;
 }) {
   const c = useColors();
-  const insets = useSafeAreaInsets();
-  // iOS не показывает Alert/пикер/другую Modal, пока эта закрывается — запускаем после onDismiss.
+  // Действие — когда шторка закроется. iOS не показывает Alert/пикер/другую Modal, пока эта
+  // закрывается. На Android шторка — диалог поверх экрана: системный выбор фото, файла или запрос
+  // разрешения, запущенные, пока он гаснет, терялись молча — люди жали по нескольку раз, пока не
+  // срабатывало. Поэтому ждём onDismiss, а если его не будет — затухание (~300 мс).
   const pending = useRef<(() => void) | null>(null);
+  const flush = () => {
+    const fn = pending.current;
+    pending.current = null; // один раз: и onDismiss, и таймер
+    fn?.();
+  };
   const run = (fn: () => void) => {
     if (!visible) return; // при затухании видно прежнее содержимое — второе нажатие не подменяет действие
     onClose();
-    if (Platform.OS === 'ios') pending.current = fn;
-    else fn();
+    pending.current = fn;
+    if (Platform.OS !== 'ios') setTimeout(flush, 350);
   };
   // iOS рисует Modal до onDismiss, а вызывающие очищают содержимое вместе с закрытием —
   // показываем последнее открытое, иначе шторка схлопывается во время затухания.
@@ -167,42 +188,39 @@ export function Sheet({
       animationType="fade"
       onRequestClose={onClose}
       statusBarTranslucent
-      onDismiss={() => {
-        const fn = pending.current;
-        pending.current = null;
-        fn?.();
-      }}
+      onDismiss={flush}
     >
-      {/* затемнение — под всей шторкой (и под скруглёнными углами), а не до её верхнего края */}
-      <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} onPress={onClose} accessibilityLabel="Закрыть" />
-      {/* затемнение проявляется, шторка выезжает пружиной без перелёта — как системные шторки */}
-      <Animated.View
-        entering={SlideInDown.springify(350).dampingRatio(1)}
-        style={[styles.sheet, { marginTop: 'auto', backgroundColor: c.surface, paddingBottom: insets.bottom + 12 }]}
-      >
-        <View style={[styles.grabber, { backgroundColor: c.border }]} />
-        {shown.title ? <Text style={[styles.sheetTitle, { color: c.text }]}>{shown.title}</Text> : null}
-        {shown.children}
-        {shown.actions?.map((a) => (
+      {/* Modal — отдельное окно: отступы считаем для него. С отступами основного экрана на Android
+          под шторкой оставалась пустая полоса высотой с системную панель */}
+      <SafeAreaProvider>
+        {/* затемнение — под всей шторкой (и под скруглёнными углами), а не до её верхнего края */}
+        <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} onPress={onClose} accessibilityLabel="Закрыть" />
+        {/* затемнение проявляется, шторка выезжает пружиной без перелёта — как системные шторки */}
+        <SheetPanel>
+          <View style={[styles.grabber, { backgroundColor: c.border }]} />
+          {shown.title ? <Text style={[styles.sheetTitle, { color: c.text }]}>{shown.title}</Text> : null}
+          {shown.children}
+          {shown.actions?.map((a) => (
+            <Pressable
+              key={a.label}
+              onPress={() => run(a.onPress)}
+              style={({ pressed }) => [styles.action, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}
+            >
+              <View style={[styles.actionIcon, { backgroundColor: c.surface2 }]}>
+                <Ionicons name={a.icon} size={18} color={a.danger ? c.danger : c.accent} />
+              </View>
+              <Text style={{ flex: 1, fontSize: 16, color: a.danger ? c.danger : c.text }}>{a.label}</Text>
+              <Ionicons name="chevron-forward" size={18} color={c.textMuted} />
+            </Pressable>
+          ))}
           <Pressable
-            key={a.label}
-            onPress={() => run(a.onPress)}
-            style={({ pressed }) => [styles.action, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}
+            onPress={onClose}
+            style={({ pressed }) => [styles.close, { backgroundColor: c.surface2, opacity: pressed ? 0.7 : 1 }]}
           >
-            <View style={[styles.actionIcon, { backgroundColor: c.surface2 }]}>
-              <Ionicons name={a.icon} size={18} color={a.danger ? c.danger : c.accent} />
-            </View>
-            <Text style={{ flex: 1, fontSize: 16, color: a.danger ? c.danger : c.text }}>{a.label}</Text>
-            <Ionicons name="chevron-forward" size={18} color={c.textMuted} />
+            <Text style={{ color: c.text, fontWeight: '600', fontSize: 16 }}>Закрыть</Text>
           </Pressable>
-        ))}
-        <Pressable
-          onPress={onClose}
-          style={({ pressed }) => [styles.close, { backgroundColor: c.surface2, opacity: pressed ? 0.7 : 1 }]}
-        >
-          <Text style={{ color: c.text, fontWeight: '600', fontSize: 16 }}>Закрыть</Text>
-        </Pressable>
-      </Animated.View>
+        </SheetPanel>
+      </SafeAreaProvider>
     </Modal>
   );
 }
