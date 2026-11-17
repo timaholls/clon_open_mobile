@@ -182,7 +182,9 @@ URL файлов — абсолютные S3 (публичные); без S3 —
 Невалидный nonce сервер игнорирует (обычная отправка, без защиты от дубля).
 
 `send-message` (как и отправка по сокету) сразу отмечает прочитанным тех, кто сейчас смотрит чат,
-и шлёт отправителю `message_read {chat_id, message_id}` — оно может прийти **раньше** HTTP-ответа.
+и шлёт отправителю `message_read {chat_id, user_id, message_id}` (по событию на читателя) — оно может
+прийти **раньше** HTTP-ответа. Ошибки `send-message`: неверный JSON — 400, нет доступа к чату — 403,
+чата/получателя нет — 404, всегда `{error}` (раньше часть давала 500); `chat_id` личного чата принимается.
 
 Эндпоинты папок с несуществующей/чужой папкой (или чатом в `add-chat`/`remove-chat`) — 404
 `{error}`. Чаты в `folders/<id>/chats/` и `available-chats/` несут `is_muted`, как в `user-chats`.
@@ -197,13 +199,21 @@ Android-канал `chatcom_messages`.
 
 Клиент → сервер: `join_chat {chat_id, is_background?, mark_read?}` (входит в комнату и отмечает
 прочитанным), `leave_chat`, `chat_presence {state: background|foreground}` (в фоне сервер шлёт push),
-`send_message {chat_id, content, receiver_id}`, `typing {chat_id, typing}`, `mark_read {chat_id}`,
+`send_message {chat_id?, receiver_id?, content, client_nonce?}` (без `chat_id` — по `receiver_id`, личный чат
+создаётся, как в HTTP; `client_nonce` — те же правила, что в HTTP), `typing {chat_id, typing}`, `mark_read {chat_id}`,
 `ping {timestamp}` → `pong` (каждые ≤30 с — иначе пользователь «не в сети»).
 
-Сервер → клиент: `connection`, `chat_joined`, `pong`, `error`, `message_sent`,
-`new_message {message}` (только в комнате), `message_notification {message, muted?}` (если вы **не** в комнате
-этого чата; `muted: true` — чат у вас «без звука»: только обновить строку списка, без звука,
-вибрации и баннера; push по нему не приходит), `typing {chat_id,user_id,user_name,typing}`, `message_read {chat_id, user_id? | message_id?}`,
+Сервер → клиент: `connection`, `chat_joined`, `pong`, `error {message, client_nonce?}` (неудачная отправка —
+с эхом nonce), `message_sent {message_id, client_nonce?}`,
+`new_message {message}` (только в комнате), `message_notification {message, muted?}` — **каждому участнику
+чата, в том числе сидящему в его комнате и отправителю** (его другим устройствам): одно сообщение может
+прийти дважды (`new_message` + `message_notification`, тот же словарь) — склеивать по `message.id`.
+`muted: true` — без звука, вибрации и баннера, только строка списка (и лента открытого чата): чат у вас
+«без звука», вы смотрите этот чат, сообщение тихое (`is_silent`), хвост альбома или оно ваше; push по
+нему не приходит. `typing {chat_id,user_id,user_name,typing}`,
+`message_read {chat_id, user_id, message_id?}` — `user_id` (кто прочитал) есть всегда; приходит только
+в личный канал авторов прочитанного и самого читателя (его другие устройства: `user_id` = я → снять
+счётчик непрочитанных чата), в комнату не идёт; ничего нового не прочитано — не приходит.
 `message_edited {chat_id,message_id,content,edited_at}`, `message_revoked {chat_id,message_id}`,
 `messages_timed_out {chat_id,message_ids}`, `message_reactions_updated {chat_id,message_id,reactions:[{emoji,count,reacted_user_ids}]}`,
 `new_chat_created`, `group_chat_destroyed {chat_id}`,
@@ -214,7 +224,12 @@ Android-канал `chatcom_messages`.
 (`online:true, last_seen:null`) и при закрытии последнего (`online:false`, `last_seen` — строка как в
 API: «N мин. назад», …, а сразу после выхода — «только что»). Своё событие не приходит.
 
-В `message_notification.message` (отправка по сокету) есть и `album_id`, `is_sticker`.
+Приложение (`chats.ts`, `ChatView.tsx`): список чатов не задваивает непрочитанные (`lastSeenId`),
+лента берёт сообщение из любого из двух событий и второе пропускает (`fresh`); `message_read` от себя
+галочки не трогает, в группе галочки своих — по `group-own-read-state/` (прочитали все), в личном —
+по событию. Тихое своё сообщение в чат, которого нет в списке, перезагружает список (новый чат с
+другого устройства). Баннеров о сообщениях приложение само не показывает — только FCM-пуши сервера,
+которые смотрящему чат и отправителю не уходят.
 
 Начальный статус — из `status`/`last_seen` в списках и профилях (онлайн = активность за последние
 5 минут, поэтому API ещё до 5 минут может считать «в сети» того, кто уже прислал `presence` offline —

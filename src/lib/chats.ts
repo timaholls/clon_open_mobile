@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { AppState } from 'react-native';
 import { api } from './api';
 import { readCached, setCached } from './cache';
 import { previewOf } from './format';
@@ -77,7 +78,9 @@ export async function loadChats(more = false) {
       const o = prevById.get(c.id);
       return o && JSON.stringify(o) === JSON.stringify(c) ? o : c;
     };
-    const chats = more ? dedupe([...state.chats, ...fresh]) : fresh.map(keep);
+    const merged = more ? dedupe([...state.chats, ...fresh]) : fresh.map(keep);
+    // сервер про «прочитанные на месте» не знает — пока такие есть, раскладываем сами
+    const chats = sticky.size ? sortChats(merged) : merged;
     const total = r.total ?? null;
     const rest = { chats, total, hasMore: r.has_more, loading: false, archivedCount: r.archived_count ?? 0, archivedUnread: r.archived_unread ?? 0 };
     set(more ? rest : { ...rest, loaded: true });
@@ -96,12 +99,29 @@ const dedupe = (list: ChatItem[]) => {
   return list.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
 };
 
+// Прочитанные за этот заход чаты держим на месте (в группе непрочитанных), как Telegram: открыл чат —
+// вернулся, а он уже уехал вниз, и строки под пальцем перескочили. Место отпускаем, когда приложение
+// уходит в фон, список обновляют жестом или в чат пришло новое сообщение.
+const sticky = new Set<number>();
+const looksUnread = (c: ChatItem) => !!c.unread_count || sticky.has(c.id);
+
+/** Отпустить «прочитанные на месте» и разложить список заново. */
+export function releaseSticky() {
+  if (!sticky.size) return;
+  sticky.clear();
+  set({ chats: sortChats(state.chats) });
+}
+// в фоне список не видно — там и пересортировываем, а не на глазах при возврате
+AppState.addEventListener('change', (s) => {
+  if (s === 'background') releaseSticky();
+});
+
 /** Порядок один (выбора нет): закреплённые, затем с непрочитанными, внутри — по последней
  *  активности. Как на сервере с sort=unread (_chat_list_sort_key) — иначе страницы «поедут». */
 export const sortChats = (list: ChatItem[]) =>
   [...list].sort((a, b) => {
     if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
-    if (!a.unread_count !== !b.unread_count) return a.unread_count ? -1 : 1;
+    if (looksUnread(a) !== looksUnread(b)) return looksUnread(a) ? -1 : 1;
     return (b.last_activity || '').localeCompare(a.last_activity || '');
   });
 
@@ -112,6 +132,7 @@ export function patchChat(id: number, patch: Partial<ChatItem>) {
   const cur = state.chats.find((c) => c.id === id);
   const keys = Object.keys(patch) as (keyof ChatItem)[];
   if (!cur || keys.every((k) => cur[k] === patch[k])) return;
+  if (patch.unread_count === 0 && cur.unread_count > 0) sticky.add(id); // прочитали — пока на месте
   const chats = state.chats.map((c) => (c.id === id ? { ...c, ...patch } : c));
   // «печатает…» приходит часто — без пересортировки всего списка на каждое событие
   set({ chats: keys.some((k) => ORDER_KEYS.includes(k)) ? sortChats(chats) : chats });
@@ -122,13 +143,15 @@ export function removeChat(id: number) {
   set({ chats: state.chats.filter((c) => c.id !== id), total: state.total && state.total - 1 });
 }
 
-// Последний учтённый id сообщения по чату — чтобы new_message и message_notification
-// (и повтор после resync) не задваивали непрочитанные.
+// Последний учтённый id сообщения по чату — чтобы new_message и message_notification (сервер шлёт
+// оба: комнатой и личным каналом, тот и другой и отправителю) и повтор после resync не задваивали
+// непрочитанные.
 const lastSeenId = new Map<number, number>();
 
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function applyMessage(m: Message, muted = false) {
+  sticky.delete(Number(m.chat_id)); // новое сообщение — чат встаёт туда, где ему место
   const chatId = Number(m.chat_id);
   if (!chatId) return;
   const chat = state.chats.find((c) => c.id === chatId);
@@ -136,7 +159,8 @@ export function applyMessage(m: Message, muted = false) {
     // Тихое уведомление о чате, которого нет в списке, — это архивный чат без звука (из архива он
     // не выходит) или хвост альбома, чей первый снимок список уже перезагрузил: перезапрос не нужен,
     // а у шумной архивной группы он шёл бы на каждое сообщение.
-    if (muted) return;
+    // Своё с другого устройства тоже приходит тихим — новый чат с ним в список подтянуть надо.
+    if (muted && m.sender_id !== myId) return;
     // чат был скрыт, лежал в архиве (входящее достаёт его, если у чата есть звук), ещё не
     // долистан или это первое сообщение от нового собеседника — сервер его уже вернул.
     // Пачка сообщений — один перезапрос.

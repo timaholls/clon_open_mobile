@@ -57,6 +57,12 @@ export function useMonitorNavigation() {
   }, [ref]);
 }
 
+/** Ошибка, пойманная экраном (ScreenError), — в Sentry: падения приложения она уже не вызывает. */
+export function reportError(e: unknown) {
+  if (DSN) Sentry.captureException(e);
+  else if (__DEV__) console.warn('[screen error]', e);
+}
+
 /** Привязать отчёты к сотруднику (только id) — чтобы понимать, у кого падает. */
 export function setMonitoringUser(id: number | null) {
   if (DSN) Sentry.setUser(id ? { id: String(id) } : null);

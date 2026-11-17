@@ -7,11 +7,12 @@ import { Alert, KeyboardAvoidingView, Modal, Pressable, Share, StyleSheet, Switc
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AttachmentsTabs } from '@/components/AttachmentsTabs';
 import { ChatQuickActions } from '@/components/ChatQuickActions';
+import { Gallery } from '@/components/media';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { Bone, RowsSkeleton, Skeleton } from '@/components/Skeleton';
 import { Avatar, Button, Card, ErrorState, Row, ScreenHeader, SectionLabel, Sheet, type SheetAction } from '@/components/ui';
 import { UserList } from '@/components/UserPicker';
-import { api, formFile } from '@/lib/api';
+import { absUrl, api, formFile } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { cacheScope, getCached, readCached, setCached } from '@/lib/cache';
 import { startCall } from '@/lib/calls';
@@ -64,6 +65,7 @@ export default function GroupInfo() {
   const [saving, setSaving] = useState(false);
   const [membersShown, setMembersShown] = useState(MEMBERS_PAGE);
   const [avatarMenu, setAvatarMenu] = useState(false);
+  const [photo, setPhoto] = useState(false);
   const [invite, setInvite] = useState('');
   const [autoMenu, setAutoMenu] = useState(false);
   const selfDestroyed = useRef(false);
@@ -274,7 +276,12 @@ export default function GroupInfo() {
           <>
             {title ? (
               <View style={{ alignItems: 'center' }}>
-                <Pressable onPress={canManage ? () => setAvatarMenu(true) : undefined} disabled={!canManage} accessibilityLabel="Фото группы">
+                {/* создатель и админ — меню (открыть, сменить, удалить); остальные — сразу фото на весь экран */}
+                <Pressable
+                  onPress={canManage ? () => setAvatarMenu(true) : avatarUrl ? () => setPhoto(true) : undefined}
+                  disabled={!canManage && !avatarUrl}
+                  accessibilityLabel="Фото группы"
+                >
                   <Avatar size={96} url={avatarUrl} thumb={avatarThumb} letter={title[0]} seed={Number(id)} />
                   {canManage ? (
                     <View style={[styles.cam, { backgroundColor: c.accentFill, borderColor: c.bg }]}>
@@ -365,11 +372,13 @@ export default function GroupInfo() {
         }
       />
 
+      <Gallery items={avatarUrl ? [{ id: Number(id), uri: absUrl(avatarUrl), thumb: absUrl(avatarThumb) || null }] : []} index={photo && avatarUrl ? 0 : null} onClose={() => setPhoto(false)} />
       <Sheet
         visible={avatarMenu}
         onClose={() => setAvatarMenu(false)}
         title="Фото группы"
         actions={[
+          ...(avatarUrl ? [{ label: 'Открыть фото', icon: 'expand-outline' as const, onPress: () => setPhoto(true) }] : []),
           { label: 'Выбрать фото', icon: 'image-outline', onPress: pickAvatar },
           ...(avatarUrl ? [{ label: 'Удалить фото', icon: 'trash-outline' as const, danger: true, onPress: removeAvatar }] : []),
         ]}

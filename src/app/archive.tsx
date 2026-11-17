@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet, useWindowDimensions, View } from 'react-native';
+import Animated, { LinearTransition } from 'react-native-reanimated';
+import { RefreshControl, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { fetchFolders, useChatActions } from '@/components/ChatActions';
 import { ChatRow, closeOpenRow } from '@/components/ChatRow';
@@ -15,6 +16,9 @@ import { useColors } from '@/lib/theme';
 import type { ChatItem } from '@/lib/types';
 import { fetchArchive } from '@/lib/prefetch';
 import { socket } from '@/lib/ws';
+
+/** Плавная перестановка строк списка чатов (Reanimated, по умолчанию учитывает «Уменьшение движения»). */
+const ROW_MOVE = LinearTransition.duration(220);
 
 
 /** Архив чатов (как в Telegram): те же строки и действия, что в списке, только «Из архива». */
@@ -61,7 +65,11 @@ export default function Archive() {
               <ChatListSkeleton />
             )
           ) : (
-            <FlatList
+            <Animated.FlatList
+              // строки переезжают плавно (новое сообщение поднимает чат, удалили, убрали в архив), а не
+              // перескакивают; при «Уменьшении движения» в системе — без анимации
+              itemLayoutAnimation={ROW_MOVE}
+              skipEnteringExitingAnimations
               // начали листать — открытая свайпом строка закрывается (как в Telegram)
               onScrollBeginDrag={closeOpenRow}
               data={data}

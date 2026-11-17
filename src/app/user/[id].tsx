@@ -1,12 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AttachmentsTabs } from '@/components/AttachmentsTabs';
 import { ChatQuickActions } from '@/components/ChatQuickActions';
+import { Gallery } from '@/components/media';
 import { ProfileSkeleton } from '@/components/Skeleton';
 import { Avatar, ErrorState } from '@/components/ui';
-import { api } from '@/lib/api';
+import { absUrl, api } from '@/lib/api';
 import { useCached } from '@/lib/cache';
 import { startCall } from '@/lib/calls';
 import { openDm } from '@/lib/nav';
@@ -31,6 +33,7 @@ export default function UserProfile() {
   const c = useColors();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const [photo, setPhoto] = useState(false);
   const { data: p, error, reload } = useCached(`user_${id}`, () => api<Profile>(`/messenger/api/user-profile/${id}/`), true);
 
   // Профиль открыт из шапки этого же личного чата — «сообщение» не нужно: назад и есть чат
@@ -55,7 +58,10 @@ export default function UserProfile() {
                 {p.is_self ? (
                   <Avatar size={120} icon="bookmark" />
                 ) : (
-                  <Avatar size={120} url={p.avatar_url} letter={p.avatar_letter} seed={p.id} />
+                  // фото — на весь экран по тапу; без фото (буква) нажимать нечего
+                  <Pressable disabled={!p.avatar_url} onPress={() => setPhoto(true)} accessibilityLabel="Фото профиля" accessibilityRole="imagebutton">
+                    <Avatar size={120} url={p.avatar_url} letter={p.avatar_letter} seed={p.id} />
+                  </Pressable>
                 )}
                 <Text style={[styles.name, { color: c.text }]} numberOfLines={2}>
                   {p.is_self ? 'Избранное' : p.name}
@@ -101,6 +107,7 @@ export default function UserProfile() {
         </View>
       )}
       {/* «назад» — круглой кнопкой поверх, шапки у профиля нет */}
+      <Gallery items={p?.avatar_url ? [{ id: p.id, uri: absUrl(p.avatar_url) }] : []} index={photo && p?.avatar_url ? 0 : null} onClose={() => setPhoto(false)} />
       {/* абсолютное положение отступ SafeAreaView не учитывает — сверху сами отступаем на строку состояния */}
       <View style={[styles.backWrap, { top: insets.top }]} pointerEvents="box-none">
         <Pressable

@@ -26,6 +26,9 @@ jest.mock('expo-file-system', () => {
 });
 jest.mock('../settings', () => ({ getSettings: () => ({ diskCache: true }) }));
 
+// «когда JS свободен» — в тесте сразу
+globalThis.requestIdleCallback = ((cb: () => void) => (cb(), 0)) as unknown as typeof requestIdleCallback;
+
 beforeEach(() => {
   jest.useFakeTimers();
   mockWrites.length = 0;
@@ -39,7 +42,7 @@ it('deferred ждёт persist, обычная запись — 1,5 с', () => {
   expect(mockWrites).toEqual(['chats.json']);
   setCached('msg_5', { n: 2 }, 'deferred');
   persist('msg_5');
-  jest.advanceTimersByTime(1500);
+  jest.advanceTimersByTime(2500); // после анимации перехода
   expect(mockWrites).toEqual(['chats.json', 'msg_5.json']);
 });
 

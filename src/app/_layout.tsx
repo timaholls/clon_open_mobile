@@ -8,6 +8,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppLock } from '@/components/AppLock';
+import { ScreenError } from '@/components/ScreenError';
 import { CallHost } from '@/components/CallHost';
 import { Loading } from '@/components/ui';
 import { AuthProvider, useAuth } from '@/lib/auth';
@@ -30,6 +31,12 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 SplashScreen.setOptions({ fade: true, duration: 200 });
 const hideSplash = () => SplashScreen.hideAsync().catch(() => {});
 setTimeout(hideSplash, 3000);
+
+// Ошибка в экране — «Что-то пошло не так · Повторить», а не падение всего приложения: вкладки и
+// навигация остаются (screenErrorBoundary наследуют и вложенные раскладки, например вкладки).
+export const unstable_settings = { screenErrorBoundary: ScreenError };
+// ошибка в самом корне (провайдеры, навигатор) — тот же экран вместо белого
+export const ErrorBoundary = ScreenError;
 
 function Root() {
   const { user, ready, sessionServer } = useAuth();

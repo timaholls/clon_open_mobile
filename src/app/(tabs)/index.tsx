@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useNavigation } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import Animated, { LinearTransition } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { fetchFolders, useChatActions } from '@/components/ChatActions';
 import { ArchiveRow, ChatRow, closeOpenRow } from '@/components/ChatRow';
@@ -12,7 +13,7 @@ import { Avatar, Empty, ErrorState, IconButton, Sheet } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useCached } from '@/lib/cache';
-import { loadChats, patchChat, removeChat, sortChats, useChats } from '@/lib/chats';
+import { loadChats, patchChat, releaseSticky, removeChat, sortChats, useChats } from '@/lib/chats';
 import { tap, useStableCallback } from '@/lib/hooks';
 import { openChat, openDm } from '@/lib/nav';
 import { fetchFolderChats, preloadTabs } from '@/lib/prefetch';
@@ -21,6 +22,9 @@ import { useColors } from '@/lib/theme';
 import { shortWhen } from '@/lib/format';
 import type { ChatItem, FoundMessage, UserShort } from '@/lib/types';
 import { socket } from '@/lib/ws';
+
+/** Плавная перестановка строк списка чатов (Reanimated, по умолчанию учитывает «Уменьшение движения»). */
+const ROW_MOVE = LinearTransition.duration(220);
 
 type Filter = 'all' | 'dm' | 'groups' | number; // number — id папки
 
@@ -45,15 +49,22 @@ export default function Chats() {
   // спиннер «потянуть» — только у обновления, начатого пальцем: фоновые загрузки идут молча
   const [pulling, setPulling] = useState(false);
 
-  useEffect(
-    () =>
-      socket.subscribe((e) => {
-        if (e.type !== '_status') return;
-        setOnline(e.online);
-        setNetDetail(e.detail || '');
-      }),
-    [],
-  );
+  // «Нет соединения» — только если сокет лежит дольше 3 с: при каждом возврате из фона он
+  // переподключается за секунду, и строка мелькала, сдвигая весь список вниз и обратно
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const unsub = socket.subscribe((e) => {
+      if (e.type !== '_status') return;
+      clearTimeout(t);
+      setNetDetail(e.detail || '');
+      if (e.online) setOnline(true);
+      else t = setTimeout(() => setOnline(false), 3000);
+    });
+    return () => {
+      clearTimeout(t);
+      unsub();
+    };
+  }, []);
 
   const { data: folderList, reload: reloadFolders } = useCached('folders', fetchFolders, true);
   const folders = folderList ?? [];
@@ -310,7 +321,11 @@ export default function Chats() {
           {!found.chats.length && !found.users.length && !found.messages.length ? <Empty icon="search" title="Ничего не найдено" /> : null}
         </ScrollView>
       ) : (
-        <FlatList
+        <Animated.FlatList
+          // строки переезжают плавно (новое сообщение поднимает чат, удалили, убрали в архив), а не
+          // перескакивают; при «Уменьшении движения» в системе — без анимации
+          itemLayoutAnimation={ROW_MOVE}
+          skipEnteringExitingAnimations
           // начали листать — открытая свайпом строка закрывается (как в Telegram)
           onScrollBeginDrag={closeOpenRow}
           data={visible}
@@ -339,6 +354,7 @@ export default function Chats() {
               refreshing={pulling}
               onRefresh={() => {
                 setPulling(true);
+                releaseSticky(); // обновили жестом — прочитанные встают на свои места
                 Promise.all([loadChats(), reloadFolders(), reloadFolder()]).finally(() => setPulling(false));
               }}
               tintColor={c.accent}

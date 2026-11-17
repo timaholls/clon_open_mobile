@@ -93,12 +93,24 @@ export function setCached(key: string, value: unknown, disk: boolean | 'deferred
   if (!scope) return;
   mem.set(key, value);
   if (!disk || dirty.has(key)) return;
-  dirty.set(key, disk === 'deferred' ? undefined : setTimeout(() => write(key), 1500));
+  dirty.set(key, disk === 'deferred' ? undefined : later(key, 1500));
 }
 
-/** Отложенную ('deferred') запись — на диск через 1,5 с (экран закрыли — после анимации перехода). */
+/**
+ * Запись — после паузы и когда JS свободен: синхронная запись (JSON + файл) посреди анимации
+ * перехода или прокрутки давала рывок. Ушли в фон раньше — flush() запишет сразу, а эта не повторит.
+ */
+function later(key: string, ms: number) {
+  return setTimeout(() => {
+    const run = () => dirty.has(key) && write(key);
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 3000 });
+    else run();
+  }, ms);
+}
+
+/** Отложенную ('deferred') запись — на диск, когда экран уже закрыт и анимация перехода прошла. */
 export function persist(key: string) {
-  if (dirty.has(key) && dirty.get(key) === undefined) dirty.set(key, setTimeout(() => write(key), 1500));
+  if (dirty.has(key) && dirty.get(key) === undefined) dirty.set(key, later(key, 2500));
 }
 
 export async function readCached<T>(key: string): Promise<T | undefined> {

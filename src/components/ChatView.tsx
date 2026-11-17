@@ -467,14 +467,17 @@ export function ChatView({
       if (Number(eChat) !== chatId) return;
       switch (e.type) {
         case 'chat_joined':
-          // до входа в комнату сервер шлёт сообщения чата только уведомлением, которое лента не
-          // слушает: пришедшее между загрузкой по HTTP и входом (холодный старт из push) добираем
+          // пришедшее между загрузкой по HTTP и подключением сокета (холодный старт из push) — добираем
           firstLoad.current?.then(() => {
             if (netDone.current) resync();
           });
           break;
         case 'new_message':
+        case 'message_notification': // то же сообщение личным каналом — доходит, даже если вход в комнату не прошёл
+          // второе событие о том же сообщении (комната + личный канал) — уже учтено
+          if (fresh.current.has(e.message.id)) break;
           if (detachedRef.current) {
+            fresh.current.add(e.message.id);
             if (e.message.sender_id !== myId) setNewCount((n) => n + 1); // счётчик на кнопке «вниз»
             break;
           }
@@ -520,9 +523,11 @@ export function ChatView({
           if (e.typing) typingTimer = setTimeout(() => setTyping(''), 5000);
           break;
         case 'message_read':
+          // прочитал я сам (другое устройство) — галочки моих сообщений это не меняет
+          if (e.user_id === myId) break;
           // уже прочитанные не трогаем: новый объект перерисовал бы пузырь
-          if (e.message_id) setMessages((p) => p.map((m) => (m.id === e.message_id && !m.is_read ? { ...m, is_read: true } : m)));
-          else if (e.user_id && e.user_id !== myId) {
+          if (e.message_id && !isGroup) setMessages((p) => p.map((m) => (m.id === e.message_id && !m.is_read ? { ...m, is_read: true } : m)));
+          else {
             if (isGroup) {
               // в группе «прочитано» = прочитали все — точное состояние знает сервер. Спрашиваем,
               // только если есть свои непрочитанные («прочитано» не пропадает), и одним запросом
@@ -1223,7 +1228,8 @@ export function ChatView({
             contentContainerStyle={{ paddingVertical: 8 }}
             // по умолчанию держится ~21 экран пузырей, у каждого жест и анимация; 9 хватает на быстрый
             // скролл без пустот. Пачки поменьше — меньше рывок JS-потока, когда доезжают новые строки.
-            initialNumToRender={15}
+            // первая порция — на экран и чуть выше; меньше работы во время анимации перехода в чат
+            initialNumToRender={10}
             maxToRenderPerBatch={8}
             windowSize={9}
             keyboardShouldPersistTaps="handled"
