@@ -35,6 +35,19 @@ export class ApiError extends Error {
 let onAuthLost: () => void = () => {};
 export const setOnAuthLost = (fn: () => void) => (onAuthLost = fn);
 
+/** Что известно о неудачном запросе — для отчёта (без query, тела запроса и имён файлов). */
+export type ApiFailure = { method: string; path: string; status: number; message: string; detail?: string; file?: { type: string; size?: number; sent?: number } };
+let onApiError: (e: ApiError, f: ApiFailure) => void = () => {};
+/** Отчёт об ошибках запросов (lib/monitoring → Sentry); здесь без импорта Sentry — тесты его не тянут. */
+export const setOnApiError = (fn: typeof onApiError) => (onApiError = fn);
+/** Сообщить об ошибке и вернуть её — для `throw failed(...)`. */
+export function failed(e: ApiError, f: Omit<ApiFailure, 'status' | 'message'>): ApiError {
+  try {
+    onApiError(e, { ...f, path: f.path.replace(/\?.*$/, ''), status: e.status, message: e.message });
+  } catch {}
+  return e;
+}
+
 type Options = {
   method?: 'GET' | 'POST';
   json?: unknown;
@@ -86,6 +99,7 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
     });
   } catch (e: any) {
     console.warn('[api]', method, path, e?.name === 'AbortError' ? 'timeout' : e?.message);
+    // нет сети — не ошибка приложения: в отчёт не шлём (Sentry и так пишет запросы в «крошки»)
     throw new ApiError(ctrl.signal.aborted ? 'Сервер не ответил. Проверьте соединение' : 'Нет соединения с сервером', 0);
   } finally {
     clearTimeout(timer);
@@ -107,11 +121,13 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
   if (res.ok && !isJson) {
     // техработы — 503: очередь отправки (outbox) ждёт их окончания, а не выбрасывает сообщение
     if (res.url.includes('/technical-works/')) throw new ApiError('На сервере технические работы', 503);
-    throw new ApiError('Неожиданный ответ сервера', res.status);
+    throw failed(new ApiError('Неожиданный ответ сервера', res.status), { method, path, detail: res.url.replace(/\?.*$/, '') });
   }
   const data = isJson ? await res.json().catch(() => null) : null;
   if (!res.ok) {
-    throw new ApiError(data?.error || `Ошибка сервера (${res.status})`, res.status, data);
+    // не JSON (страница nginx: 413 «слишком большой», 502…) — начало текста, по нему видна причина
+    const detail = isJson ? undefined : (await res.text().catch(() => '')).slice(0, 300);
+    throw failed(new ApiError(data?.error || `Ошибка сервера (${res.status})`, res.status, data), { method, path, detail });
   }
   const etag = etagKey ? res.headers.get('etag') : null;
   if (etag && data !== null) {

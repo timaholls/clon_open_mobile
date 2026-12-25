@@ -97,3 +97,13 @@ export function parseWhen(s: string, now = new Date()): Date | null {
   if (at.getTime() < now.getTime() - 60_000) at.setFullYear(at.getFullYear() + 1);
   return at;
 }
+
+/** Длинный адрес — «сайт/…/конец»: ссылка на S3 в пять строк забивала пузырь. Открывается полный. */
+export function shortUrl(u: string): string {
+  if (u.length <= 48) return u;
+  const m = /^(?:https?:\/\/)?(?:www\.)?([^/?#]+)(.*)$/i.exec(u);
+  if (!m) return u;
+  const tail = m[2].replace(/[?#].*$/, '').split('/').filter(Boolean).pop() ?? '';
+  const end = tail.length > 24 ? `${tail.slice(0, 10)}…${tail.slice(-10)}` : tail;
+  return end ? `${m[1]}/…/${end}` : m[1];
+}

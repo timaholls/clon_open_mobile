@@ -1,10 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { memo, useDeferredValue, useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useTabBarSpace } from '@/components/GlassTabBar';
 import { RowsSkeleton } from '@/components/Skeleton';
-import { Avatar, Empty, ErrorState, IconButton } from '@/components/ui';
+import { Avatar, Empty, ErrorState, IconButton, LargeTitle, SearchField, useCollapsingTitle, useReveal } from '@/components/ui';
+import Animated from 'react-native-reanimated';
 import { fetchUsers } from '@/components/UserPicker';
 import { useCached } from '@/lib/cache';
 import { startCall } from '@/lib/calls';
@@ -43,6 +45,7 @@ const ContactRow = memo(function ContactRow({ u }: { u: UserShort }) {
 
 export default function Contacts() {
   const c = useColors();
+  const barSpace = useTabBarSpace();
   // тот же кэш, что у выбора участников; с диска — список виден сразу при следующем запуске
   const { data: users, error, reload } = useCached('contacts', fetchUsers, true);
   const [q, setQ] = useState('');
@@ -58,35 +61,39 @@ export default function Contacts() {
     return users.filter((_, i) => haystack[i].includes(s));
   }, [users, haystack, dq]);
 
+  const { onScroll, bar } = useCollapsingTitle('Контакты');
+  const reveal = useReveal(!!users);
+  const top = (
+    <>
+      <LargeTitle title="Контакты" right={<IconButton name="people-outline" label="Создать группу" onPress={() => router.navigate('/new-group')} />} />
+      <SearchField value={q} onChange={setQ} placeholder="Имя, @username или отдел" style={{ marginTop: 8, marginBottom: 4 }} />
+    </>
+  );
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top']}>
-      <View style={styles.titleRow}>
-        <Text style={[styles.title, { color: c.text }]}>Контакты</Text>
-        <IconButton name="people-outline" label="Создать группу" onPress={() => router.navigate('/new-group')} />
-      </View>
-      <View style={[styles.search, { backgroundColor: c.surface }]}>
-        <Ionicons name="search" size={18} color={c.textMuted} />
-        <TextInput
-          value={q}
-          onChangeText={setQ}
-          placeholder="Имя, @username или отдел"
-          placeholderTextColor={c.textMuted}
-          style={{ flex: 1, color: c.text, fontSize: 15 }}
-        />
-      </View>
       {!users ? (
-        error ? (
-          <ErrorState text={error} onRetry={reload} />
-        ) : (
-          <RowsSkeleton header count={10} avatar={46} rowStyle={styles.row} />
-        )
+        <>
+          {top}
+          {error ? <ErrorState text={error} onRetry={reload} /> : <RowsSkeleton header count={10} avatar={46} rowStyle={styles.row} />}
+        </>
       ) : (
-        <FlatList
+        // заголовок и поиск — в начале списка: уезжают с прокруткой, сверху проявляется маленький заголовок
+        <Animated.FlatList
+          style={reveal}
+          onScroll={onScroll}
+          scrollEventThrottle={16}
           data={list}
+          contentContainerStyle={{ paddingBottom: barSpace }}
           keyExtractor={(u) => String(u.id)}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          ListHeaderComponent={list.length ? <Text style={[styles.section, { color: c.textMuted }]}>СОТРУДНИКИ · {list.length}</Text> : null}
+          ListHeaderComponent={
+            <>
+              {top}
+              {list.length ? <Text style={[styles.section, { color: c.textMuted }]}>СОТРУДНИКИ · {list.length}</Text> : null}
+            </>
+          }
           ListEmptyComponent={<Empty icon="people-outline" title="Никого не нашли" />}
           refreshControl={
             <RefreshControl
@@ -101,14 +108,12 @@ export default function Contacts() {
           renderItem={({ item }) => <ContactRow u={item} />}
         />
       )}
+      {users ? bar : null}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginTop: 12 },
-  title: { fontSize: 30, fontWeight: '800' },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 10, margin: 16, marginBottom: 4, paddingHorizontal: 14, height: 44, borderRadius: 14 },
-  section: { fontSize: 12, fontWeight: '700', letterSpacing: 1.2, marginLeft: 16, marginTop: 16, marginBottom: 4 },
+  section: { fontSize: 13, fontWeight: '500', letterSpacing: 0.3, marginLeft: 16, marginTop: 16, marginBottom: 4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
 });

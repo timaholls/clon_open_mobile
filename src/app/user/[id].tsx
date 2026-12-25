@@ -7,7 +7,8 @@ import { AttachmentsTabs } from '@/components/AttachmentsTabs';
 import { ChatQuickActions } from '@/components/ChatQuickActions';
 import { Gallery } from '@/components/media';
 import { ProfileSkeleton } from '@/components/Skeleton';
-import { Avatar, ErrorState } from '@/components/ui';
+import { AVATAR_IN, Avatar, ErrorState } from '@/components/ui';
+import Animated from 'react-native-reanimated';
 import { absUrl, api } from '@/lib/api';
 import { useCached } from '@/lib/cache';
 import { startCall } from '@/lib/calls';
@@ -55,6 +56,7 @@ export default function UserProfile() {
           header={
             <>
               <View style={{ alignItems: 'center', paddingTop: 8 }}>
+                <Animated.View entering={AVATAR_IN}>
                 {p.is_self ? (
                   <Avatar size={120} icon="bookmark" />
                 ) : (
@@ -63,6 +65,7 @@ export default function UserProfile() {
                     <Avatar size={120} url={p.avatar_url} letter={p.avatar_letter} seed={p.id} />
                   </Pressable>
                 )}
+                </Animated.View>
                 <Text style={[styles.name, { color: c.text }]} numberOfLines={2}>
                   {p.is_self ? 'Избранное' : p.name}
                 </Text>

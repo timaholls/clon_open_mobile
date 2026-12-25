@@ -1,15 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useNavigation } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { fetchFolders, useChatActions } from '@/components/ChatActions';
 import { ArchiveRow, ChatRow, closeOpenRow } from '@/components/ChatRow';
 import { ChatView, type ChatParams } from '@/components/ChatView';
+import { useTabBarSpace } from '@/components/GlassTabBar';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { ChatListSkeleton } from '@/components/Skeleton';
-import { Avatar, Empty, ErrorState, IconButton, Sheet } from '@/components/ui';
+import { Avatar, Empty, ErrorState, IconButton, SearchField, Sheet, useReveal } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useCached } from '@/lib/cache';
@@ -37,7 +38,9 @@ export default function Chats() {
     preloadTabs(navigation as unknown as Parameters<typeof preloadTabs>[0]);
   }, [navigation]);
   const { user } = useAuth();
+  const barSpace = useTabBarSpace(); // списки прокручиваются из-под плавающей панели вкладок
   const { chats, total, loaded, loading, hasMore, error, archivedCount, archivedUnread } = useChats();
+  const reveal = useReveal(chats.length > 0 || loaded); // первый запуск: скелетон → список мягко
   const [picked, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [found, setFound] = useState<{ users: UserShort[]; chats: any[]; messages: FoundMessage[] } | null>(null);
@@ -202,12 +205,15 @@ export default function Chats() {
                     }
                   : undefined
               }
-              style={({ pressed }) => [styles.tab, active && { borderBottomColor: c.accent }, pressed && { opacity: 0.7 }]}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              // фильтры — «таблетки»: активная залита акцентом
+              style={({ pressed }) => [styles.tab, { backgroundColor: active ? c.accentFill : c.surface }, pressed && { opacity: 0.75 }]}
             >
-              <Text style={{ color: active ? c.text : c.textMuted, fontWeight: active ? '700' : '500' }}>{t.label}</Text>
+              <Text style={{ color: active ? c.onAccent : c.text, fontWeight: '600', fontSize: 14 }}>{t.label}</Text>
               {t.count ? (
-                <View style={[styles.tabCount, { backgroundColor: c.surface2 }]}>
-                  <Text style={{ color: c.textMuted, fontSize: 11 }}>{t.count}</Text>
+                <View style={[styles.tabCount, { backgroundColor: active ? 'rgba(255,255,255,0.22)' : c.surface2 }]}>
+                  <Text style={{ color: active ? c.onAccent : c.textMuted, fontSize: 11, fontWeight: '600', fontVariant: ['tabular-nums'] }}>{t.count}</Text>
                 </View>
               ) : null}
             </Pressable>
@@ -240,25 +246,10 @@ export default function Chats() {
           Нет соединения… {netDetail}
         </Text>
       ) : null}
-      <View style={[styles.search, { backgroundColor: c.surface }]}>
-        <Ionicons name="search" size={18} color={c.textMuted} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Поиск людей и чатов"
-          placeholderTextColor={c.textMuted}
-          style={{ flex: 1, color: c.text, fontSize: 15 }}
-          returnKeyType="search"
-        />
-        {query ? (
-          <Pressable onPress={() => setQuery('')} accessibilityLabel="Очистить поиск">
-            <Ionicons name="close-circle" size={18} color={c.textMuted} />
-          </Pressable>
-        ) : null}
-      </View>
+      <SearchField value={query} onChange={setQuery} placeholder="Поиск людей, чатов и сообщений" style={{ marginTop: 12, marginBottom: 4 }} />
 
       {found ? (
-        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingBottom: barSpace }}>
           {found.chats.length ? <Text style={[styles.section, { color: c.textMuted }]}>Чаты</Text> : null}
           {found.chats.map((ch: any) => (
             <Pressable
@@ -325,10 +316,12 @@ export default function Chats() {
           // строки переезжают плавно (новое сообщение поднимает чат, удалили, убрали в архив), а не
           // перескакивают; при «Уменьшении движения» в системе — без анимации
           itemLayoutAnimation={ROW_MOVE}
+          style={reveal}
           skipEnteringExitingAnimations
           // начали листать — открытая свайпом строка закрывается (как в Telegram)
           onScrollBeginDrag={closeOpenRow}
           data={visible}
+          contentContainerStyle={{ paddingBottom: barSpace }}
           keyExtractor={(x) => String(x.id)}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
@@ -371,7 +364,7 @@ export default function Chats() {
 
       </View>
       {split ? (
-        <View style={{ flex: 1 }}>
+        <View style={{ flex: 1, paddingBottom: barSpace }}>
           {pane ? (
             <ChatView key={`${pane.id}:${pane.user ?? ''}`} params={pane} embedded onBack={() => setPane(null)} onOpenChat={setPane} />
           ) : (
@@ -402,11 +395,10 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 8 },
   brand: { width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   brandText: { marginLeft: 8, fontSize: 12, fontWeight: '700', letterSpacing: 3 },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginTop: 12, marginBottom: 4, paddingHorizontal: 14, height: 44, borderRadius: 14 },
   section: { fontSize: 12, marginLeft: 16, marginTop: 16, marginBottom: 8 },
-  tabs: { paddingHorizontal: 12, marginTop: 12, gap: 4 },
-  tab: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8, paddingVertical: 10, borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  tabCount: { borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1 },
+  tabs: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 8, gap: 8 },
+  tab: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 14, borderRadius: 17 },
+  tabCount: { borderRadius: 9, minWidth: 18, alignItems: 'center', paddingHorizontal: 5, paddingVertical: 1 },
   listCol: { width: 360, borderRightWidth: StyleSheet.hairlineWidth },
   foundRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10 },
 });

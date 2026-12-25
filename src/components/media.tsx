@@ -7,9 +7,10 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
+import Animated, { FadeOut, runOnJS, useAnimatedStyle, useSharedValue, withTiming, ZoomIn, type SharedValue } from 'react-native-reanimated';
 import { NetImage } from '@/components/NetImage';
-import { Sheet, type IconName } from '@/components/ui';
+import type { IconName } from '@/components/ui';
+import { tap } from '@/lib/hooks';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { absUrl } from '@/lib/api';
 import { fmtDuration } from '@/lib/format';
@@ -250,6 +251,7 @@ export function Gallery({
     setCur(index!);
     // закрыли увеличенным — фото размонтировались, не сообщив «не увеличено», и листание осталось бы выключенным
     setZoomed(false);
+    setMenu(false); // меню прошлого показа не открывается вместе с новым фото
   }, [open, index, dismissY]);
 
   const bg = useAnimatedStyle(() => ({ opacity: 1 - Math.min(Math.abs(dismissY.get()) / 500, 0.7) }));
@@ -291,18 +293,48 @@ export function Gallery({
           </Text>
         ) : null}
         {actions.length ? (
-          <Pressable onPress={() => setMenu(true)} style={btnStyle} accessibilityLabel="Действия">
+          <Pressable
+            onPress={() => {
+              tap();
+              setMenu(true);
+            }}
+            style={btnStyle}
+            accessibilityLabel="Действия"
+          >
             <Ionicons name="ellipsis-horizontal" size={22} color="#fff" />
           </Pressable>
         ) : (
           <View style={{ width: 44 }} />
         )}
       </Animated.View>
-      <Sheet
-        visible={menu}
-        onClose={() => setMenu(false)}
-        actions={actions.map((a) => ({ ...a, onPress: () => item && a.onPress(item) }))}
-      />
+      {/* «⋯» — тёмное меню прямо под кнопкой, как в «Фото» iOS (шторка поверх окна галереи
+          открывалась бы под ним) */}
+      {menu ? (
+        <>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(false)} accessibilityLabel="Закрыть меню" />
+          <Animated.View
+            entering={ZoomIn.springify().damping(16).stiffness(320)}
+            exiting={FadeOut.duration(120)}
+            style={[styles.viewerMenu, { top: insets.top + 60 }]}
+          >
+            {actions.map((a, i) => (
+              <Pressable
+                key={a.label}
+                onPress={() => {
+                  setMenu(false);
+                  // действие — когда меню закрылось: системное «Поделиться» не перекрывается им
+                  if (item) setTimeout(() => a.onPress(item), 150);
+                }}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.viewerMenuItem, i > 0 && styles.viewerMenuSep, pressed && { backgroundColor: 'rgba(255,255,255,0.12)' }]}
+              >
+                <Text style={{ color: a.danger ? '#f87171' : '#fff', fontSize: 16.5, flex: 1 }}>{a.label}</Text>
+                <Ionicons name={a.icon} size={20} color={a.danger ? '#f87171' : '#fff'} />
+              </Pressable>
+            ))}
+          </Animated.View>
+        </>
+      ) : null}
       {/* «Сохранить или поделиться» из галереи: окно галереи закрыло бы плашку экрана под ним */}
       <DownloadIndicator top={insets.top + 64} />
     </Modal>
@@ -465,6 +497,18 @@ const btnStyle = ({ pressed }: { pressed: boolean }) => [styles.viewerBtn, { opa
 const styles = StyleSheet.create({
   viewerBar: { position: 'absolute', left: 12, right: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   counter: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  viewerMenu: {
+    position: 'absolute',
+    right: 12,
+    minWidth: 250,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+    backgroundColor: 'rgba(38, 38, 40, 0.97)',
+    transformOrigin: 'top right',
+  },
+  viewerMenuItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, minHeight: 48 },
+  viewerMenuSep: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255,255,255,0.15)' },
   viewerBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },
   audio: { flexDirection: 'row', alignItems: 'center', gap: 10, width: 220, paddingVertical: 2 },
   play: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },

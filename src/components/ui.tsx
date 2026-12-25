@@ -1,16 +1,45 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import Animated, { SlideInDown } from 'react-native-reanimated';
+import Animated, { Easing, Extrapolation, Keyframe, interpolate, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import { BottomSheet, Host } from '@expo/ui';
 import { NetImage } from '@/components/NetImage';
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { ActivityIndicator, Keyboard, Modal, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
-import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { tick } from '@/lib/hooks';
+import { useLowMotion } from '@/lib/motion';
+import { ActivityIndicator, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { absUrl } from '@/lib/api';
-import { useColors } from '@/lib/theme';
+import { motion, radius, shadow, useColors, useIsDark } from '@/lib/theme';
 
 export type IconName = ComponentProps<typeof Ionicons>['name'];
 
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+/** Кнопка, которая под пальцем чуть сжимается на пружине (UI-поток) — отклик «дорогих» приложений. */
+export function ScalePress({ style, scaleTo = 0.94, onPressIn, onPressOut, ...props }: Omit<PressableProps, 'style'> & { style?: StyleProp<ViewStyle>; scaleTo?: number }) {
+  const s = useSharedValue(1);
+  const anim = useAnimatedStyle(() => ({ transform: [{ scale: s.get() }] }));
+  return (
+    <AnimatedPressable
+      {...props}
+      onPressIn={(e) => {
+        s.set(withSpring(scaleTo, motion.press));
+        onPressIn?.(e);
+      }}
+      onPressOut={(e) => {
+        s.set(withSpring(1, motion.press));
+        onPressOut?.(e);
+      }}
+      style={[style, anim]}
+    />
+  );
+}
+
 const LETTER_BG = ['#1f6f4a', '#2563eb', '#9333ea', '#c2410c', '#0e7490', '#be185d', '#4d7c0f'];
+
+// блик сверху и тень снизу поверх цвета буквы — кружок «объёмный», а не плоский; CSS-фон одного View
+const SHINE = 'linear-gradient(160deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0) 55%, rgba(0,0,0,0.16) 100%)';
+const AVATAR_SHINE: ViewStyle = Platform.OS === 'web' ? ({ backgroundImage: SHINE } as object as ViewStyle) : { experimental_backgroundImage: SHINE };
 
 export function Avatar({
   url,
@@ -41,6 +70,7 @@ export function Avatar({
         backgroundColor: icon ? c.accentFill : LETTER_BG[Math.abs(seed) % LETTER_BG.length],
         alignItems: 'center',
         justifyContent: 'center',
+        ...AVATAR_SHINE,
       }}
     >
       {icon ? (
@@ -105,44 +135,34 @@ export function IconButton({
 }) {
   const c = useColors();
   return (
-    <Pressable
+    <ScalePress
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
       hitSlop={6}
-      style={({ pressed }) => ({
+      scaleTo={0.88}
+      style={{
         width: size,
         height: size,
-        borderRadius: size * 0.3,
+        borderRadius: size / 2, // круглые, как системные кнопки iOS 26
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: filled ? c.accentFill : c.surface2,
-        opacity: disabled ? 0.4 : pressed ? 0.7 : 1,
-      })}
+        opacity: disabled ? 0.4 : 1,
+      }}
     >
       <Ionicons name={name} size={size * 0.5} color={color ?? (filled ? c.onAccent : c.text)} />
-    </Pressable>
+    </ScalePress>
   );
 }
 
 export type SheetAction = { label: string; icon: IconName; onPress: () => void; danger?: boolean };
 
-/** Нижняя шторка действий — как «Действия» в прототипе. */
-/** Сама шторка: нижний отступ — по окну Modal (внутри своего SafeAreaProvider). */
-function SheetPanel({ children }: { children: ReactNode }) {
-  const c = useColors();
-  const insets = useSafeAreaInsets();
-  return (
-    <Animated.View
-      entering={SlideInDown.springify(350).dampingRatio(1)}
-      style={[styles.sheet, { marginTop: 'auto', backgroundColor: c.surface, paddingBottom: insets.bottom + 12 }]}
-    >
-      {children}
-    </Animated.View>
-  );
-}
-
+/**
+ * Нижняя шторка действий — системная (@expo/ui BottomSheet): SwiftUI-шторка на iOS, Material 3 —
+ * на Android. Свайп вниз, тап мимо и «назад» закрывают её сами; содержимое — обычные RN-элементы.
+ */
 export function Sheet({
   visible,
   onClose,
@@ -157,71 +177,57 @@ export function Sheet({
   children?: ReactNode;
 }) {
   const c = useColors();
-  // Действие — когда шторка закроется. iOS не показывает Alert/пикер/другую Modal, пока эта
-  // закрывается. На Android шторка — диалог поверх экрана: системный выбор фото, файла или запрос
-  // разрешения, запущенные, пока он гаснет, терялись молча — люди жали по нескольку раз, пока не
-  // срабатывало. Поэтому ждём onDismiss, а если его не будет — затухание (~300 мс).
-  const pending = useRef<(() => void) | null>(null);
-  const flush = () => {
-    const fn = pending.current;
-    pending.current = null; // один раз: и onDismiss, и таймер
-    fn?.();
-  };
+  const dark = useIsDark();
+  const insets = useSafeAreaInsets();
+  // Действие — когда шторка уедет: iOS не покажет Alert/пикер/другую шторку поверх уходящей, а на
+  // Android системный выбор фото или файла, запущенный во время ухода, терялся молча.
   const run = (fn: () => void) => {
-    if (!visible) return; // при затухании видно прежнее содержимое — второе нажатие не подменяет действие
+    if (!visible) return; // при уходе видно прежнее содержимое — второе нажатие не подменяет действие
     onClose();
-    pending.current = fn;
-    if (Platform.OS !== 'ios') setTimeout(flush, 350);
+    setTimeout(fn, Platform.OS === 'ios' ? 450 : 350);
   };
-  // iOS рисует Modal до onDismiss, а вызывающие очищают содержимое вместе с закрытием —
-  // показываем последнее открытое, иначе шторка схлопывается во время затухания.
+  // вызывающие очищают содержимое вместе с закрытием — пока шторка уезжает, показываем последнее
   const [shown, setShown] = useState({ title, actions, children });
   if (visible && (shown.title !== title || shown.actions !== actions || shown.children !== children)) setShown({ title, actions, children });
-  // прозрачная Modal на iOS не убирает клавиатуру — она закрыла бы низ шторки
+  // нативная часть — только после первого открытия: на экране бывает по нескольку шторок
+  const [mounted, setMounted] = useState(visible);
+  if (visible && !mounted) setMounted(true);
+  // клавиатура закрыла бы низ шторки
   useEffect(() => {
     if (visible) Keyboard.dismiss();
   }, [visible]);
+  if (!mounted) return null;
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
-      statusBarTranslucent
-      onDismiss={flush}
-    >
-      {/* Modal — отдельное окно: отступы считаем для него. С отступами основного экрана на Android
-          под шторкой оставалась пустая полоса высотой с системную панель */}
-      <SafeAreaProvider>
-        {/* затемнение — под всей шторкой (и под скруглёнными углами), а не до её верхнего края */}
-        <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} onPress={onClose} accessibilityLabel="Закрыть" />
-        {/* затемнение проявляется, шторка выезжает пружиной без перелёта — как системные шторки */}
-        <SheetPanel>
-          <View style={[styles.grabber, { backgroundColor: c.border }]} />
+    <Host colorScheme={dark ? 'dark' : 'light'} style={styles.sheetHost}>
+      <BottomSheet
+        isPresented={visible}
+        onDismiss={onClose}
+        containerColor={c.surface}
+        // Android рисует шторку до низа экрана — содержимое поднимаем над системной панелью
+        contentPadding={{ left: 16, right: 16, top: 4, bottom: 16 + (Platform.OS === 'android' ? insets.bottom : 0) }}
+      >
+        <View>
           {shown.title ? <Text style={[styles.sheetTitle, { color: c.text }]}>{shown.title}</Text> : null}
           {shown.children}
-          {shown.actions?.map((a) => (
-            <Pressable
-              key={a.label}
-              onPress={() => run(a.onPress)}
-              style={({ pressed }) => [styles.action, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}
-            >
-              <View style={[styles.actionIcon, { backgroundColor: c.surface2 }]}>
-                <Ionicons name={a.icon} size={18} color={a.danger ? c.danger : c.accent} />
-              </View>
-              <Text style={{ flex: 1, fontSize: 16, color: a.danger ? c.danger : c.text }}>{a.label}</Text>
-              <Ionicons name="chevron-forward" size={18} color={c.textMuted} />
-            </Pressable>
-          ))}
-          <Pressable
-            onPress={onClose}
-            style={({ pressed }) => [styles.close, { backgroundColor: c.surface2, opacity: pressed ? 0.7 : 1 }]}
-          >
-            <Text style={{ color: c.text, fontWeight: '600', fontSize: 16 }}>Закрыть</Text>
-          </Pressable>
-        </SheetPanel>
-      </SafeAreaProvider>
-    </Modal>
+          {shown.actions?.length ? (
+            <View style={[styles.actions, { backgroundColor: c.surface2 }]}>
+              {shown.actions.map((a, i) => (
+                <Pressable
+                  key={a.label}
+                  onPress={() => run(a.onPress)}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.action, pressed && { backgroundColor: c.border }]}
+                >
+                  <Ionicons name={a.icon} size={22} color={a.danger ? c.danger : c.accent} />
+                  <Text style={{ flex: 1, fontSize: 16.5, color: a.danger ? c.danger : c.text }}>{a.label}</Text>
+                  {i ? <View style={[styles.actionSep, { backgroundColor: c.border }]} /> : null}
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      </BottomSheet>
+    </Host>
   );
 }
 
@@ -242,11 +248,11 @@ export function Empty({ icon, title, text, children }: { icon: IconName; title: 
   const c = useColors();
   return (
     <Center>
-      <View style={[styles.emptyIcon, { backgroundColor: c.surface2 }]}>
-        <Ionicons name={icon} size={30} color={c.accent} />
+      <View style={[styles.emptyIcon, { backgroundColor: `${c.accent}1f` }]}>
+        <Ionicons name={icon} size={34} color={c.accent} />
       </View>
-      <Text style={{ color: c.text, fontSize: 18, fontWeight: '700', marginTop: 16, textAlign: 'center' }}>{title}</Text>
-      {text ? <Text style={{ color: c.textMuted, fontSize: 14, marginTop: 6, textAlign: 'center' }}>{text}</Text> : null}
+      <Text style={{ color: c.text, fontSize: 19, fontWeight: '700', letterSpacing: -0.3, marginTop: 18, textAlign: 'center' }}>{title}</Text>
+      {text ? <Text style={{ color: c.textMuted, fontSize: 15, lineHeight: 21, marginTop: 6, textAlign: 'center', maxWidth: 300 }}>{text}</Text> : null}
       {children}
     </Center>
   );
@@ -288,14 +294,17 @@ export function Button({
   const bg = kind === 'primary' ? c.accentFill : c.surface2;
   const fg = kind === 'primary' ? c.onAccent : kind === 'danger' ? c.danger : c.text;
   return (
-    <Pressable
+    <ScalePress
       onPress={onPress}
       disabled={disabled || loading}
       accessibilityRole="button"
-      style={({ pressed }) => [styles.button, { backgroundColor: bg, opacity: disabled ? 0.5 : pressed ? 0.8 : 1 }]}
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: !!(disabled || loading), busy: !!loading }}
+      scaleTo={0.97}
+      style={[styles.button, { backgroundColor: bg, opacity: disabled ? 0.5 : 1 }]}
     >
       {loading ? <ActivityIndicator color={fg} /> : <Text style={{ color: fg, fontWeight: '700', fontSize: 16 }}>{title}</Text>}
-    </Pressable>
+    </ScalePress>
   );
 }
 
@@ -311,6 +320,7 @@ export function Row({
   onPress,
   danger,
   right,
+  tint,
 }: {
   icon: IconName;
   label: string;
@@ -318,59 +328,208 @@ export function Row({
   onPress?: () => void;
   danger?: boolean;
   right?: ReactNode;
+  /** цвет плитки под иконкой (как в системных настройках); по умолчанию — акцент */
+  tint?: string;
 }) {
   const c = useColors();
   return (
     <Pressable
       onPress={onPress}
       disabled={!onPress}
-      style={({ pressed }) => [styles.row, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}
+      accessibilityRole={onPress ? 'button' : undefined}
+      style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.surface2 }]}
     >
-      <Ionicons name={icon} size={20} color={danger ? c.danger : c.accent} />
+      <View style={[styles.rowIcon, { backgroundColor: danger ? c.danger : (tint ?? c.accentFill) }]}>
+        <Ionicons name={icon} size={17} color="#fff" />
+      </View>
       <Text style={{ flex: 1, fontSize: 16, color: danger ? c.danger : c.text }}>{label}</Text>
-      {value ? <Text style={{ color: c.textMuted, fontSize: 14 }}>{value}</Text> : null}
+      {value ? <Text style={{ color: c.textMuted, fontSize: 15 }}>{value}</Text> : null}
       {right ?? (onPress ? <Ionicons name="chevron-forward" size={18} color={c.textMuted} /> : null)}
+      {/* разделитель сверху от текста; у первой строки его срезает край карточки */}
+      <View style={[styles.rowSep, { backgroundColor: c.border }]} />
     </Pressable>
   );
 }
 
 export function Card({ children }: { children: ReactNode }) {
   const c = useColors();
-  return <View style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}>{children}</View>;
+  // без рамки: группу выделяет фон, как в системных настройках
+  return (
+    <View style={[styles.card, { backgroundColor: c.surface }]}>
+      {/* сдвиг на толщину линии: разделитель первой строки уходит за край и срезается */}
+      <View style={{ marginTop: -StyleSheet.hairlineWidth }}>{children}</View>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
-  backdrop: { backgroundColor: 'rgba(0,0,0,0.5)' },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 16, paddingTop: 8 },
-  grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 12 },
-  sheetTitle: { fontSize: 22, fontWeight: '800', marginBottom: 8 },
-  action: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  actionIcon: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  close: { marginTop: 16, height: 50, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  emptyIcon: { width: 64, height: 64, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  button: { height: 52, borderRadius: 14, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
-  section: { fontSize: 12, fontWeight: '700', letterSpacing: 1.2, marginTop: 24, marginBottom: 8, marginLeft: 4 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },
-  card: { borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  sheetHost: { position: 'absolute', width: 0, height: 0 },
+  sheetTitle: { fontSize: 20, fontWeight: '700', letterSpacing: -0.3, marginBottom: 12, marginHorizontal: 6 },
+  actions: { borderRadius: radius.lg, borderCurve: 'continuous', overflow: 'hidden' },
+  action: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, minHeight: 52 },
+  actionSep: { position: 'absolute', top: 0, left: 52, right: 0, height: StyleSheet.hairlineWidth },
+  emptyIcon: { width: 76, height: 76, borderRadius: 38, alignItems: 'center', justifyContent: 'center' },
+  button: { height: 52, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
+  section: { fontSize: 13, fontWeight: '600', letterSpacing: 0.4, marginTop: 22, marginBottom: 7, marginLeft: 16 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 14, minHeight: 48, paddingVertical: 6 },
+  rowIcon: { width: 30, height: 30, borderRadius: 8, borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
+  rowSep: { position: 'absolute', top: 0, left: 58, right: 0, height: StyleSheet.hairlineWidth },
+  card: { borderRadius: radius.lg, borderCurve: 'continuous', overflow: 'hidden' },
 });
 
-/** Шапка вложенных экранов: назад + заголовок + действие справа. */
+/** Шапка вложенных экранов: круглая «назад», заголовок по центру, действие справа (как в iOS 26). */
 export function ScreenHeader({ title, right, onBack }: { title: string; right?: ReactNode; onBack?: () => void }) {
   const c = useColors();
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10 }}>
-      <Pressable
-        onPress={onBack ?? (() => router.back())}
-        hitSlop={10}
-        accessibilityLabel="Назад"
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-      >
-        <Ionicons name="chevron-back" size={26} color={c.text} />
-      </Pressable>
-      <Text style={{ flex: 1, color: c.text, fontSize: 18, fontWeight: '700' }} numberOfLines={1}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 8, minHeight: 56 }}>
+      <View style={{ width: 44 }}>
+        <IconButton name="chevron-back" label="Назад" size={44} onPress={onBack ?? (() => router.back())} />
+      </View>
+      <Text style={{ flex: 1, color: c.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.2, textAlign: 'center' }} numberOfLines={1} accessibilityRole="header">
+        {title}
+      </Text>
+      {/* справа — то же место, что у «назад»: заголовок остаётся ровно по центру */}
+      <View style={{ minWidth: 44, alignItems: 'flex-end' }}>{right}</View>
+    </View>
+  );
+}
+
+/** Заголовок вкладки с кнопкой справа — обычного размера, в строке с кнопкой. */
+export function LargeTitle({ title, right }: { title: string; right?: ReactNode }) {
+  const c = useColors();
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 6, paddingBottom: 4, minHeight: 56 }}>
+      <Text style={{ color: c.text, fontSize: 28, fontWeight: '700', letterSpacing: -0.5 }} accessibilityRole="header">
         {title}
       </Text>
       {right}
     </View>
   );
 }
+
+/** Поле поиска — капсула с лупой и «очистить». */
+export function SearchField({ value, onChange, placeholder, style }: { value: string; onChange: (v: string) => void; placeholder: string; style?: StyleProp<ViewStyle> }) {
+  const c = useColors();
+  return (
+    <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 16, paddingHorizontal: 14, height: 42, borderRadius: radius.full, backgroundColor: c.surface2 }, style]}>
+      <Ionicons name="search" size={18} color={c.textMuted} />
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor={c.textMuted}
+        style={{ flex: 1, color: c.text, fontSize: 16, paddingVertical: 0 }}
+        returnKeyType="search"
+        accessibilityLabel={placeholder}
+      />
+      {value ? (
+        <Pressable onPress={() => onChange('')} hitSlop={10} accessibilityLabel="Очистить поиск">
+          <Ionicons name="close-circle" size={18} color={c.textMuted} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+/** Сегменты (как UISegmentedControl): светлая «таблетка» переезжает под выбранный пункт на пружине. */
+export function Segmented<K extends string>({ items, value, onChange }: { items: readonly (readonly [K, string])[]; value: K; onChange: (k: K) => void }) {
+  const c = useColors();
+  const reduce = useLowMotion();
+  const [w, setW] = useState(0);
+  const slot = w / items.length;
+  const index = Math.max(0, items.findIndex(([k]) => k === value));
+  const x = useSharedValue(0);
+  useEffect(() => {
+    if (slot) x.set(reduce ? index * slot : withSpring(index * slot, motion.glide));
+  }, [index, slot, reduce, x]);
+  const lens = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
+  return (
+    <View style={[segStyles.track, { backgroundColor: c.surface2 }]} onLayout={(e) => setW(e.nativeEvent.layout.width - 6)} accessibilityRole="tablist">
+      {slot ? <Animated.View style={[segStyles.thumb, { width: slot, backgroundColor: c.surface, boxShadow: shadow.raised }, lens]} /> : null}
+      {items.map(([k, label]) => {
+        const on = k === value;
+        return (
+          <Pressable
+            key={k}
+            onPress={() => {
+              if (!on) tick();
+              onChange(k);
+            }}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: on }}
+            style={segStyles.item}
+          >
+            <Text style={{ color: on ? c.text : c.textMuted, fontWeight: on ? '700' : '500', fontSize: 14 }}>{label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+const segStyles = StyleSheet.create({
+  track: { flexDirection: 'row', height: 38, borderRadius: radius.full, padding: 3 },
+  thumb: { position: 'absolute', top: 3, bottom: 3, left: 3, borderRadius: radius.full },
+  item: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+});
+
+/**
+ * Крупный заголовок, который уезжает с прокруткой, а вместо него проявляется маленький по центру
+ * на сплошной полосе. Только прозрачность — без пересчёта раскладки на каждом кадре.
+ * Список — Animated.ScrollView / Animated.FlatList с onScroll отсюда; bar — последним в экране.
+ */
+export function useCollapsingTitle(title: string) {
+  const c = useColors();
+  const y = useSharedValue(0);
+  const onScroll = useAnimatedScrollHandler((e) => {
+    y.set(e.contentOffset.y);
+  });
+  const shown = useAnimatedStyle(() => ({ opacity: interpolate(y.get(), [30, 52], [0, 1], Extrapolation.CLAMP) }));
+  const bar = (
+    <Animated.View pointerEvents="none" style={[collapseStyles.bar, { borderBottomColor: c.border, backgroundColor: c.bg }, shown]}>
+      <Text style={{ color: c.text, fontSize: 17, fontWeight: '700' }} numberOfLines={1}>
+        {title}
+      </Text>
+    </Animated.View>
+  );
+  return { onScroll, bar };
+}
+
+const collapseStyles = StyleSheet.create({
+  bar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+});
+
+/**
+ * Скелетон сменяется содержимым мягко: оно проявляется за 0,24 с. Только если экран открылся
+ * без данных (со скелетоном); из кэша — сразу, без мигания.
+ */
+export function useReveal(ready: boolean) {
+  const [startedEmpty] = useState(!ready);
+  const o = useSharedValue(1);
+  useEffect(() => {
+    if (ready && startedEmpty) o.set(withSequence(withTiming(0, { duration: 0 }), withTiming(1, { duration: 240 })));
+  }, [ready, startedEmpty, o]);
+  return useAnimatedStyle(() => ({ opacity: o.get() }));
+}
+
+/** Крупный аватар профиля «прилетает» из шапки чата: вырастает от маленького сверху справа. */
+export const AVATAR_IN = new Keyframe({
+  0: { opacity: 0, transform: [{ translateX: 60 }, { translateY: -40 }, { scale: 0.45 }] },
+  100: { opacity: 1, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }], easing: Easing.out(Easing.cubic) },
+}).duration(320);
+
+/** Диалог по центру появляется как системный: из чуть меньшего размера с лёгкой пружиной. */
+export const DIALOG_IN = new Keyframe({
+  0: { opacity: 0, transform: [{ scale: 0.9 }] },
+  100: { opacity: 1, transform: [{ scale: 1 }], easing: Easing.out(Easing.back(1.4)) },
+}).duration(240);

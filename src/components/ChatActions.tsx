@@ -7,7 +7,7 @@ import { FocusMenu, MenuCard, MenuDivider, MenuItem } from '@/components/FocusMe
 import { QuickReply } from '@/components/QuickReply';
 import { api } from '@/lib/api';
 import { loadChats } from '@/lib/chats';
-import { useStableCallback } from '@/lib/hooks';
+import { tick, useStableCallback } from '@/lib/hooks';
 import type { ChatItem, Folder } from '@/lib/types';
 
 export const fetchFolders = () => api<{ folders: Folder[] }>('/messenger/api/folders/').then((r) => r.folders);
@@ -63,6 +63,7 @@ export function useChatActions(o: Opts) {
         onPress: () =>
           api(`/messenger/api/delete-chat/${ch.id}/`, { method: 'POST' })
             .then(() => {
+              tick();
               o.drop(ch.id, true);
               if (o.archived) loadChats(); // счётчик строки «Архив»
             })
@@ -75,6 +76,7 @@ export function useChatActions(o: Opts) {
       .catch((e) => Alert.alert('Не добавлено', e.message));
 
   const onRowAction = useStableCallback((ch: ChatItem, a: RowAction) => {
+    tick(); // действие свайпом — лёгкий щелчок под пальцем
     if (a === 'read') markRead(ch);
     else if (a === 'pin') togglePin(ch);
     else if (a === 'mute') toggleMute(ch);

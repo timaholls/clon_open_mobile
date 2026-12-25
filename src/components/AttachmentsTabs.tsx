@@ -4,7 +4,7 @@ import { ActivityIndicator, Alert, FlatList, Linking, Pressable, StyleSheet, Tex
 import { DownloadIndicator, Gallery, VideoModal, shareAttachment } from '@/components/media';
 import { NetImage } from '@/components/NetImage';
 import { AttachmentGridSkeleton, RowsSkeleton } from '@/components/Skeleton';
-import { ErrorState } from '@/components/ui';
+import { Empty, ErrorState, Segmented } from '@/components/ui';
 import { absUrl, api } from '@/lib/api';
 import { useCached } from '@/lib/cache';
 import { openChat } from '@/lib/nav';
@@ -13,6 +13,12 @@ import { useColors } from '@/lib/theme';
 import type { ChatAttachmentItem } from '@/lib/types';
 
 type Tab = 'media' | 'files' | 'links' | 'groups';
+const EMPTY = {
+  media: { icon: 'images-outline', title: 'Фото и видео пока нет' },
+  files: { icon: 'document-outline', title: 'Файлов пока нет' },
+  links: { icon: 'link-outline', title: 'Ссылок пока нет' },
+  groups: { icon: 'people-outline', title: 'Общих групп нет' },
+} as const;
 const MEDIA_PAGE = 18;
 const PAGE = 60;
 const KINDS: Record<Exclude<Tab, 'groups'>, string[]> = { media: ['image', 'video'], files: ['document', 'other'], links: ['link'] };
@@ -109,6 +115,8 @@ export function AttachmentsTabs({ path, header, footer, groups }: { path: string
       unstable_pressDelay={100}
       style={({ pressed }) => [styles.cell, { width: cell, height: cell }, pressed && { opacity: 0.7 }]}
       onPress={() => (a.type === 'image' ? setImage(a) : setVideo(absUrl(a.url)))}
+      accessibilityRole="imagebutton"
+      accessibilityLabel={a.type === 'image' ? 'Фото' : 'Видео'}
     >
       {a.type === 'image' ? (
         <NetImage uris={[absUrl(a.thumb_url), absUrl(a.url)]} style={StyleSheet.absoluteFill} contentFit="cover" priority="low" transition={120} />
@@ -182,21 +190,16 @@ export function AttachmentsTabs({ path, header, footer, groups }: { path: string
         ListHeaderComponent={
           <View onLayout={(e) => (headerH.current = e.nativeEvent.layout.height)}>
             {header}
-            <View style={[styles.seg, { backgroundColor: c.surface, borderColor: c.border }]}>
-              {[...TABS, ...(groups?.length ? [{ key: 'groups' as Tab, label: 'Группы' }] : [])].map((t) => (
-                <Pressable
-                  key={t.key}
-                  onPress={() => {
-                    setTab(t.key);
-                    setMore(0);
-                  }}
-                  style={({ pressed }) => [styles.segItem, tab === t.key && { backgroundColor: c.surface2 }, pressed && { opacity: 0.7 }]}
-                >
-                  <Text style={{ color: c.text, fontSize: 16, fontWeight: tab === t.key ? '600' : '500' }} numberOfLines={1}>
-                    {t.label}
-                  </Text>
-                </Pressable>
-              ))}
+            {/* те же сегменты с переезжающей «таблеткой», что во «Звонках» */}
+            <View style={styles.seg}>
+              <Segmented
+                items={[...TABS, ...(groups?.length ? [{ key: 'groups' as Tab, label: 'Группы' }] : [])].map((t) => [t.key, t.label] as const)}
+                value={tab}
+                onChange={(k) => {
+                  setTab(k);
+                  setMore(0);
+                }}
+              />
             </View>
           </View>
         }
@@ -211,7 +214,9 @@ export function AttachmentsTabs({ path, header, footer, groups }: { path: string
                 <RowsSkeleton count={4} avatar={40} radius={12} rowStyle={[styles.row, { paddingHorizontal: 0 }]} />
               )
             ) : (
-              <Text style={{ color: c.textMuted, textAlign: 'center', margin: 24 }}>Здесь пока пусто</Text>
+              <View style={{ paddingTop: 24 }}>
+                <Empty icon={EMPTY[tab].icon} title={EMPTY[tab].title} />
+              </View>
             )}
           </View>
         }
@@ -246,8 +251,7 @@ export function AttachmentsTabs({ path, header, footer, groups }: { path: string
 const styles = StyleSheet.create({
   // длительность видео в клетке — в углу, как в Telegram
   duration: { position: 'absolute', left: 4, bottom: 4, color: '#fff', fontSize: 11, fontVariant: ['tabular-nums'], backgroundColor: 'rgba(0,0,0,0.45)', paddingHorizontal: 5, borderRadius: 6, overflow: 'hidden' },
-  seg: { flexDirection: 'row', borderRadius: 24, borderWidth: StyleSheet.hairlineWidth, padding: 4, marginBottom: 12 },
-  segItem: { flex: 1, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  seg: { marginBottom: 12 },
   // сетка выходит за поля списка — до краёв экрана
   gridRow: { flexDirection: 'row', gap: GAP, marginBottom: GAP, marginHorizontal: -PAD },
   cell: { overflow: 'hidden', backgroundColor: '#222' },

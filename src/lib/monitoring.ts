@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/react-native';
 import { useNavigationContainerRef } from 'expo-router';
 import { useEffect } from 'react';
+import { setOnApiError } from './api';
 
 // Сбор падений и замеры скорости. DSN — из EXPO_PUBLIC_SENTRY_DSN (проект на sentry.io или свой
 // Sentry/GlitchTip); без него ничего не отправляется и приложение работает как раньше.
@@ -46,6 +47,18 @@ if (DSN) {
     enabled: !__DEV__,
   });
 }
+
+// Ошибки запросов, которые человек видит («Не отправлено», «Ошибка сервера»), — в Sentry с причиной:
+// метод, адрес без query, код, ответ сервера, тип и размер файла. Одна группа на адрес + код.
+if (DSN)
+  setOnApiError((e, f) => {
+    Sentry.captureException(e, {
+      level: f.status === 0 ? 'warning' : 'error',
+      fingerprint: ['api', f.method, f.path, String(f.status)],
+      tags: { 'api.path': f.path, 'api.status': String(f.status), ...(f.file ? { 'file.type': f.file.type } : {}) },
+      extra: { message: f.message, detail: f.detail, fileBytes: f.file?.size, sentBytes: f.file?.sent },
+    });
+  });
 
 export const withMonitoring = (C: React.ComponentType<Record<string, unknown>>) => (DSN ? Sentry.wrap(C) : C);
 

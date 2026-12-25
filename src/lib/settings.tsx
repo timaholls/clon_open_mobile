@@ -4,10 +4,13 @@ import * as storage from './storage';
 // Оба адреса — один и тот же Django. Резерв по умолчанию (решение заказчика).
 // EXPO_PUBLIC_DEV_SERVER — локальный тестовый бэкенд (проверка в браузере): он первый и по умолчанию.
 const DEV_SERVER = process.env.EXPO_PUBLIC_DEV_SERVER;
-export const SERVERS: readonly { url: string; label: string }[] = [
+// «Демо» — отдельный Django с фейковыми данными (clon_openAI/deploy/demo) для модерации в RuStore.
+// Логин/пароль не секрет: на демо-сервере нет настоящих данных; пароль = DEMO_PASSWORD его .env.
+export const SERVERS: readonly { url: string; label: string; demo?: { email: string; password: string } }[] = [
   ...(DEV_SERVER ? [{ url: DEV_SERVER, label: 'Тестовый' }] : []),
   { url: 'https://reserve.bytegate.ru', label: 'Резервный' },
   { url: 'https://bytegate.ru', label: 'Основной' },
+  { url: 'https://demo.bytegate.ru', label: 'Демо', demo: { email: 'test@chatcom.local', password: 'Demo-55cf17b7' } },
 ];
 
 export type ThemeMode = 'system' | 'dark' | 'light';
@@ -39,9 +42,11 @@ type Settings = {
   wallpaperUri: string;
   /** множитель размера текста в пузырях, один из FONT_SCALES */
   messageFontScale: number;
+  /** упрощённая графика для слабых телефонов: без анимаций, размытия и переходов между экранами */
+  lite: boolean;
 };
 
-const DEFAULTS: Settings = { server: SERVERS[0].url, theme: 'dark', sound: true, vibration: true, lock: false, diskCache: true, voiceRate: 1, wallpaper: 'none', wallpaperUri: '', messageFontScale: 1 };
+const DEFAULTS: Settings = { server: SERVERS[0].url, theme: 'dark', sound: true, vibration: true, lock: false, diskCache: true, voiceRate: 1, wallpaper: 'none', wallpaperUri: '', messageFontScale: 1, lite: false };
 const KEY = 'chatcom.settings';
 
 // Модульная копия — чтобы api.ts (не React) знал текущий сервер.

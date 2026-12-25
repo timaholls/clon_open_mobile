@@ -1,17 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { memo, useRef, useState, type ReactNode } from 'react';
-import { Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Linking, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardController } from 'react-native-keyboard-controller';
-import Animated, { FadeIn, runOnJS, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import Animated, { FadeInDown, runOnJS, useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { LinkPreview } from '@/components/LinkPreview';
 import { AudioBubble } from '@/components/media';
 import { NetImage } from '@/components/NetImage';
 import type { Anchor } from '@/components/FocusMenu';
 import { absUrl } from '@/lib/api';
 import { albumLayout, emojiOnly } from '@/lib/compose';
-import { fmtDuration, timeOf } from '@/lib/format';
+import { fmtDuration, shortUrl, timeOf } from '@/lib/format';
 import { openInternalLink, parseInternalLink } from '@/lib/links';
 import { useMessageFontScale } from '@/lib/settings';
 import { readCached, setCached } from '@/lib/cache';
@@ -23,6 +23,9 @@ type Props = {
   /** альбом (2–10 сообщений, m — первое): одна сетка, подпись и реакции первого, время последнего */
   album?: Message[];
   showSender: boolean;
+  /** продолжение серии того же автора сверху / снизу — угол с этой стороны почти прямой */
+  joinTop?: boolean;
+  joinBottom?: boolean;
   highlighted?: boolean;
   /** пришло после открытия чата — появляется плавно; история — без анимации */
   animate?: boolean;
@@ -140,6 +143,14 @@ function ChatImage({ uris, w, h, onLoadRatio, onPress, onLongPress, children }: 
   );
 }
 
+// Хвостик пузыря — четверть эллипса «вырезана» из квадрата цвета пузыря: вогнутый рог у нижнего
+// угла. CSS-фон одного View (как узоры обоев), без SVG.
+const TAIL_W = 8;
+const tailFill = (color: string, own: boolean): ViewStyle => {
+  const image = `radial-gradient(ellipse ${TAIL_W + 1}px 15px at ${own ? 'right' : 'left'} top, transparent 97%, ${color} 100%)`;
+  return Platform.OS === 'web' ? ({ backgroundImage: image } as object as ViewStyle) : { experimental_backgroundImage: image };
+};
+
 // onLongPress у ссылки — иначе долгое нажатие на неё открывало адрес, а не меню сообщения
 function LinkedText({ text, color, linkColor, mentionColor, onLongPress }: { text: string; color: string; linkColor: string; mentionColor: string; onLongPress: () => void }) {
   const parts = text.split(URL_RE);
@@ -148,8 +159,8 @@ function LinkedText({ text, color, linkColor, mentionColor, onLongPress }: { tex
     <Text style={{ color, fontSize: 16 * k, lineHeight: 22 * k }} selectable={false}>
       {parts.map((p, i) =>
         i % 2 ? (
-          <Text key={i} style={{ color: linkColor, textDecorationLine: 'underline' }} onPress={() => openLink(p)} onLongPress={onLongPress}>
-            {p}
+          <Text key={i} style={{ color: linkColor, fontWeight: '500' }} onPress={() => openLink(p)} onLongPress={onLongPress}>
+            {shortUrl(p)}
           </Text>
         ) : (
           withMentions(p, i, mentionColor)
@@ -253,6 +264,29 @@ function ServiceLine({ text }: { text: string }) {
   );
 }
 
+/** Значок статуса. live — сообщение этого сеанса: смена статуса — пружинный «щелчок»; история — без
+ *  анимации (лишняя анимированная обёртка на каждом своём пузыре замедлила бы открытие чата). */
+function StatusTick({ state, color, live }: { state: 'sending' | 'sent' | 'read'; color: string; live: boolean }) {
+  const icon = <Ionicons name={state === 'sending' ? 'time-outline' : state === 'read' ? 'checkmark-done' : 'checkmark'} size={state === 'sending' ? 13 : 15} color={color} />;
+  return live ? <LiveTick state={state}>{icon}</LiveTick> : icon;
+}
+
+function LiveTick({ state, children }: { state: string; children: ReactNode }) {
+  const s = useSharedValue(1);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false; // первый показ — без «щелчка»
+      return;
+    }
+    s.set(withSequence(withTiming(0.3, { duration: 0 }), withSpring(1, { damping: 9, stiffness: 320 })));
+  }, [state, s]);
+  const pop = useAnimatedStyle(() => ({ transform: [{ scale: s.get() }] }));
+  return <Animated.View style={pop}>{children}</Animated.View>;
+}
+
+const BUBBLE_IN = FadeInDown.springify().damping(20).stiffness(240);
+
 export const MessageBubble = memo(function MessageBubble(p: Props) {
   // состав группы — отдельным компонентом: у пузыря свои хуки, ранний return их порядок сломал бы
   const s = p.m.service;
@@ -266,13 +300,14 @@ function Bubble(p: Props) {
   const own = m.is_own;
   const bg = own ? c.bubbleOut : c.bubbleIn;
   const fg = own ? c.bubbleOutText : c.text;
-  const muted = own ? (c.bubbleOutText === '#ffffff' ? 'rgba(255,255,255,0.7)' : 'rgba(15,42,28,0.6)') : c.textMuted;
+  const muted = own ? c.bubbleOutMuted : c.textMuted;
   const a = m.attachment;
   const call = !m.is_revoked && m.service?.type === 'call' ? m.service : null;
   const url = absUrl(a?.url); // оригинал; в ленте — копия 1280 (preview_url), у неотправленного — локальный файл
   const album = p.album && p.album.length > 1 ? p.album : null;
   const sticker = !m.is_revoked && !!m.is_sticker && !!url;
   const isMedia = !m.is_revoked && !sticker && (a?.type === 'image' || a?.type === 'video') && !!url;
+  const hasTail = !p.joinBottom && !isMedia;
   // 1–3 эмодзи без вложения и цитаты — крупно и без пузыря, как в Telegram
   const big = !m.is_revoked && !m.has_attachment && !m.reply_to ? emojiOnly(m.content) : 0;
   const bare = sticker || big > 0;
@@ -331,15 +366,12 @@ function Bubble(p: Props) {
       {m.edited_at ? <Text style={[styles.metaText, { color: metaColor }]}>изм.</Text> : null}
       <Text style={[styles.metaText, { color: metaColor }]}>{timeOf(last.created_at)}</Text>
       {own ? (
-        sending ? (
-          <Ionicons name="time-outline" size={13} color={metaColor} />
-        ) : (
-          <Ionicons
-            name={last.is_read ? 'checkmark-done' : 'checkmark'}
-            size={15}
-            color={onMedia || bare ? '#fff' : last.is_read ? (c.bubbleOutText === '#ffffff' ? '#bbf7d0' : c.accentFill) : muted}
-          />
-        )
+        // часики → галочка → две галочки: у сообщений этого сеанса значок сменяется «щелчком»
+        <StatusTick
+          live={!!p.animate}
+          state={sending ? 'sending' : last.is_read ? 'read' : 'sent'}
+          color={sending ? metaColor : onMedia || bare ? '#fff' : last.is_read ? c.bubbleOutTick : muted}
+        />
       ) : null}
     </View>
   );
@@ -386,8 +418,9 @@ function Bubble(p: Props) {
     <Animated.View
       ref={rootRef}
       collapsable={false}
-      entering={p.animate ? FadeIn.duration(220) : undefined}
-      style={[styles.wrap, (p.highlighted || p.selected) && { backgroundColor: c.accent + (p.selected ? '1a' : '22') }]}
+      // новое сообщение мягко въезжает снизу на пружине (лента перевёрнута дважды — направление обычное)
+      entering={p.animate ? BUBBLE_IN : undefined}
+      style={[styles.wrap, p.joinTop === false && { marginTop: 4 }, (p.highlighted || p.selected) && { backgroundColor: c.accent + (p.selected ? '1a' : '22') }]}
     >
       {/* кружок слева у всех, как в Telegram; условный элемент перед контентом не пересоздаёт пузырь */}
       {p.selecting ? (
@@ -421,13 +454,19 @@ function Bubble(p: Props) {
         delayLongPress={250}
         style={[
           styles.bubble,
-          { backgroundColor: bg, borderColor: c.border },
-          !own && styles.inBorder,
+          { backgroundColor: bg },
+          // входящие — мягкая тень вместо рамки: пузырь «лежит» на обоях
+          !own && styles.inShadow,
+          // хвостик у последнего в серии — угол на его стороне прямой, хвост продолжает его
+          own
+            ? { borderTopRightRadius: p.joinTop ? 6 : 16, borderBottomRightRadius: p.joinBottom ? 6 : hasTail ? 0 : 16 }
+            : { borderTopLeftRadius: p.joinTop ? 6 : 16, borderBottomLeftRadius: p.joinBottom ? 6 : hasTail ? 0 : 16 },
           // ширина пузыря = ширина снимка: подпись, имя и цитата переносятся внутри него
           isMedia && [styles.mediaBubble, { width: box.w }],
           sending && { opacity: 0.75 },
         ]}
       >
+        {hasTail ? <View pointerEvents="none" style={[styles.tail, own ? { right: -TAIL_W } : { left: -TAIL_W }, tailFill(bg, own)]} /> : null}
         {p.showSender && !own ? (
           <Text style={[styles.sender, { color: c.accent }, isMedia && { marginHorizontal: 12, marginTop: 8 }]} numberOfLines={1}>
             {m.sender_name}
@@ -589,8 +628,9 @@ function Bubble(p: Props) {
 export function DaySeparator({ label }: { label: string }) {
   const c = useColors();
   return (
+    // плашка дня — полупрозрачная капсула поверх обоев
     <View style={{ alignItems: 'center', marginVertical: 10 }}>
-      <Text style={{ color: c.textMuted, fontSize: 12, backgroundColor: c.surface, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 10, overflow: 'hidden' }}>
+      <Text style={{ color: c.text, fontSize: 12.5, fontWeight: '600', backgroundColor: c.glass, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, overflow: 'hidden' }}>
         {label}
       </Text>
     </View>
@@ -601,8 +641,9 @@ const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 2, borderRadius: 8 },
   content: { flex: 1 },
   check: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
-  bubble: { maxWidth: '82%', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18 },
-  inBorder: { borderWidth: StyleSheet.hairlineWidth },
+  bubble: { maxWidth: '82%', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16 },
+  tail: { position: 'absolute', bottom: 0, width: TAIL_W, height: 14 },
+  inShadow: { boxShadow: '0 1px 1.5px rgba(0, 0, 0, 0.14)' },
   sender: { fontSize: 14.5, fontWeight: '700', marginBottom: 2 },
   reply: { borderLeftWidth: 3, borderRadius: 6, paddingVertical: 5, paddingHorizontal: 8, marginBottom: 6 },
   replyName: { fontSize: 14.5, fontWeight: '600', lineHeight: 19 },

@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { Appearance, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
+import { ReducedMotionConfig, ReduceMotion } from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppLock } from '@/components/AppLock';
 import { ScreenError } from '@/components/ScreenError';
@@ -42,7 +43,7 @@ function Root() {
   const { user, ready, sessionServer } = useAuth();
   const c = useColors();
   const dark = useIsDark();
-  const { theme, ready: settingsReady } = useSettings();
+  const { theme, ready: settingsReady, lite } = useSettings();
 
   // Системные клавиатура, алерты и пикеры — в теме приложения, а не телефона.
   useEffect(() => {
@@ -118,13 +119,18 @@ function Root() {
   return (
     <>
       <StatusBar style={dark ? 'light' : 'dark'} />
+      {/* «Упрощённая графика»: все анимации Reanimated (пружины, появления, линза вкладок) — сразу в
+          конечное состояние; без неё — как в системе («Уменьшение движения») */}
+      <ReducedMotionConfig mode={lite ? ReduceMotion.Always : ReduceMotion.System} />
       <Stack
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: c.bg },
-          // системные переходы платформы: на iOS — родной «пуш» и свайп назад от края экрана
-          // (fullScreenGestureEnabled не ставим — он подменяет анимацию упрощённой)
-          animation: 'default',
+          // iOS — родной «пуш» и свайп назад от края экрана (fullScreenGestureEnabled не ставим — он
+          // подменяет анимацию упрощённой); Android — тот же сдвиг справа с параллаксом вместо
+          // системного «всплытия»: переход в чат читается как движение вглубь
+          // упрощённая графика — экраны сменяются без анимации: на слабом телефоне это и есть «быстро»
+          animation: lite ? 'none' : Platform.OS === 'android' ? 'ios_from_right' : 'default',
         }}
       >
         <Stack.Protected guard={!!user}>
@@ -135,6 +141,7 @@ function Root() {
           <Stack.Screen name="new-group" options={{ presentation: 'modal' }} />
           <Stack.Screen name="folders" />
           <Stack.Screen name="profile" />
+          <Stack.Screen name="account" />
           <Stack.Screen name="notifications" />
           <Stack.Screen name="appearance" />
           <Stack.Screen name="archive" />

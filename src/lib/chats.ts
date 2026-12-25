@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { api } from './api';
-import { readCached, setCached } from './cache';
+import { MSG_CACHE_LIMIT, getCached, readCached, setCached } from './cache';
 import { previewOf } from './format';
 import type { ChatItem, Message } from './types';
 import { socket } from './ws';
@@ -174,6 +174,20 @@ export function applyMessage(m: Message, muted = false) {
   if (m.id <= (lastSeenId.get(chatId) ?? 0)) return;
   lastSeenId.set(chatId, m.id);
   const own = m.sender_id === myId;
+  // Переписка чата в памяти (снимок экрана чата, msg_<id>) — сразу с новым сообщением: открытый
+  // потом чат покажет его мгновенно, а не сначала старое, а через секунду новое из сети.
+  // Только если снимок кончается раньше (без перестановок) и у события есть дата (у части
+  // message_notification её нет).
+  if (viewing !== chatId && m.created_at) {
+    const key = `msg_${chatId}`;
+    const snap = getCached<{ messages: Message[] }>(key);
+    const last = snap?.messages[snap.messages.length - 1];
+    if (snap && last && m.id > last.id) {
+      // как normalize в ChatView: is_own/is_read событий посчитаны для отправителя
+      const n = own === m.is_own ? m : { ...m, is_own: own, is_read: own ? m.is_read : true };
+      setCached(key, { ...snap, messages: [...snap.messages, n].slice(-MSG_CACHE_LIMIT) }, 'deferred');
+    }
+  }
   // message_notification, отправленное через сокет с сайта, приходит без created_at
   const at = m.created_at || new Date().toISOString();
   patchChat(chatId, {

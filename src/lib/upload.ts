@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { ApiError, signHeaders } from './api';
+import { ApiError, failed, signHeaders } from './api';
 import { getSessionId } from './auth';
 import type { Target } from './messages';
 import { sendMessage } from './messages';
@@ -25,6 +25,9 @@ export function uploadMessage(
   if (Platform.OS === 'web') return { promise: sendMessage(t, o), abort: () => {} };
   const xhr = new XMLHttpRequest();
   const path = '/messenger/api/send-message/';
+  // размер — настоящий размер запроса из прогресса (фото к этому моменту уже пережато); sent — сколько успело уйти
+  const file: { type: string; size?: number; sent?: number } = { type: o.file.mimeType };
+  const info = { method: 'POST', path, file };
   const promise = new Promise<Message>((resolve, reject) => {
     const form = new FormData();
     if (t.isGroup) form.append('chat_id', String(t.chatId));
@@ -50,6 +53,8 @@ export function uploadMessage(
     let last = 0;
     xhr.upload.onprogress = (e) => {
       if (!e.lengthComputable || !e.total) return;
+      file.size = e.total;
+      file.sent = e.loaded;
       const f = e.loaded / e.total;
       if (f - last >= 0.02 || f === 1) {
         last = f;
@@ -70,10 +75,18 @@ export function uploadMessage(
         return;
       }
       if (xhr.status >= 200 && xhr.status < 300 && json?.message) resolve(json.message);
-      else reject(new ApiError(json?.error || `Ошибка сервера (${xhr.status})`, xhr.status, json));
+      else
+        reject(
+          failed(new ApiError(json?.error || `Ошибка сервера (${xhr.status})`, xhr.status, json), {
+            ...info,
+            // не JSON (nginx: 413 «слишком большой», 502…) — начало ответа, по нему видна причина
+            detail: json ? undefined : (xhr.responseText || '').slice(0, 300),
+          }),
+        );
     };
-    xhr.onerror = () => reject(new ApiError('Нет соединения с сервером', 0));
-    xhr.ontimeout = () => reject(new ApiError('Сервер не ответил. Проверьте соединение', 0));
+    // у загрузки и обрыв — в отчёт: файл мог не пройти из-за размера/таймаута прокси, а не из-за сети
+    xhr.onerror = () => reject(failed(new ApiError('Нет соединения с сервером', 0), info));
+    xhr.ontimeout = () => reject(failed(new ApiError('Сервер не ответил. Проверьте соединение', 0), info));
     xhr.onabort = () => reject(new UploadCancelled('Отменено'));
     xhr.send(form);
   });

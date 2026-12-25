@@ -5,13 +5,13 @@ import Animated, {
   cancelAnimation,
   Easing,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withRepeat,
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
 import { chatRowStyle } from '@/components/ChatRow';
+import { useLowMotion } from '@/lib/motion';
 import { useColors, useIsDark } from '@/lib/theme';
 
 // Скелетоны повторяют геометрию настоящих строк — при подмене данными ничего не прыгает.
@@ -28,7 +28,7 @@ type Layout = { style?: StyleProp<ViewStyle>; onLayout?: (e: LayoutChangeEvent) 
  */
 export function Skeleton({ children, style, onLayout }: Layout & { children: ReactNode }) {
   const [shown, setShown] = useState(false);
-  const reduce = useReducedMotion();
+  const reduce = useLowMotion();
   const p = useSharedValue(0);
   useEffect(() => {
     const t = setTimeout(() => setShown(true), 180);

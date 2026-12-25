@@ -16,7 +16,7 @@ import {
   View,
 } from 'react-native';
 import { KeyboardController, KeyboardEvents, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
-import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, ZoomIn, ZoomOut } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChatPicker } from '@/components/ChatPicker';
 import { ChatWallpaper } from '@/components/ChatWallpaper';
@@ -27,13 +27,13 @@ import { HeaderSkeleton, MessagesSkeleton } from '@/components/Skeleton';
 import { StickerPanel, panelHeight } from '@/components/StickerPanel';
 import { FocusMenu, MenuCard, MenuDivider, MenuItem, type Anchor } from '@/components/FocusMenu';
 import { DownloadIndicator, Gallery, VideoModal, shareAttachment, type GalleryAction, type GalleryItem } from '@/components/media';
-import { Avatar, Empty, ErrorState, Sheet, type SheetAction } from '@/components/ui';
+import { Avatar, Empty, ErrorState, Sheet, useReveal, type SheetAction } from '@/components/ui';
 import { absUrl, api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { startCall } from '@/lib/calls';
 import { MSG_CACHE_LIMIT, getCached, persist, readCached, setCached, useCached } from '@/lib/cache';
 import { onChatCommand } from '@/lib/chatCommands';
-import { clearChatsViewing, patchChat, setChatsViewing, useChatsSelector } from '@/lib/chats';
+import { clearChatsViewing, getChatList, patchChat, setChatsViewing, useChatsSelector } from '@/lib/chats';
 import { albumRun, newAlbumId, sendGif, sendSticker, type Gif, type Sticker } from '@/lib/compose';
 import { dayLabel, membersLabel, presence, sameDay } from '@/lib/format';
 import { forwardText, forwardsFile, sendMessage, targetOfChat, type Target } from '@/lib/messages';
@@ -69,10 +69,12 @@ const byOrder = (a: Message, b: Message) => (a.pending === b.pending ? a.id - b.
 const dim = ({ pressed }: { pressed: boolean }) => ({ opacity: pressed ? 0.7 : 1 });
 
 /** album — альбом (m — его первое сообщение) */
-type Row = { kind: 'msg'; m: Message; showSender: boolean; album?: Message[] } | { kind: 'day'; key: string; label: string };
+type Row = { kind: 'msg'; m: Message; showSender: boolean; head: boolean; tail: boolean; album?: Message[] } | { kind: 'day'; key: string; label: string };
 const replyLabel = (m: Message) => m.content || (m.is_sticker ? 'Стикер' : 'Вложение');
 /** Снимок чата в кэше (msg_<id>): шапка и последние подтверждённые сообщения — открытие без ожидания сети. */
 type ChatCache = { chat: ChatInfo; messages: Message[]; hasMore: boolean };
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+const STALE_WAIT = 700;
 
 /** search — открыть сразу с поиском по диалогу («поиск» в профиле, когда чата под ним нет). */
 export type ChatParams = { id: string; user?: string; msg?: string; search?: string };
@@ -105,12 +107,19 @@ export function ChatView({
   );
   const seedId = uid ? dmId : Number(params.id);
   const [seed] = useState(() => (seedId ? getCached<ChatCache>(`msg_${seedId}`) : undefined));
+  // Снимок отстал от списка чатов (новое пришло, пока приложение было свёрнуто или снимок с диска):
+  // сначала коротко ждём сеть, чтобы не показать старое и тут же «догрузить» новое на глазах.
+  const [stale] = useState(() => {
+    const last = seed?.messages[seed.messages.length - 1];
+    const at = getChatList().find((x) => x.id === seedId)?.last_message?.created_at;
+    return !!last && !!at && Date.parse(at) > Date.parse(last.created_at) + 1000;
+  });
 
   const [chat, setChat] = useState<ChatInfo | null>(seed?.chat ?? null);
-  const [messages, setMessages] = useState<Message[]>(seed?.messages ?? []);
+  const [messages, setMessages] = useState<Message[]>(stale ? [] : (seed?.messages ?? []));
   const [hasMore, setHasMore] = useState(seed?.hasMore ?? false);
   /** переписка есть (с сервера или из кэша) — до этого вместо «Сообщений пока нет» скелетон */
-  const [loaded, setLoaded] = useState(!!seed);
+  const [loaded, setLoaded] = useState(!!seed && !stale);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState('');
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -319,6 +328,18 @@ export function ChatView({
   useEffect(() => {
     firstLoad.current = load();
   }, [load]);
+
+  // отставший снимок — только если сеть не ответила за 0,7 с (медленная сеть, офлайн)
+  useEffect(() => {
+    if (!stale || !seed) return;
+    const t = setTimeout(() => {
+      if (netDone.current) return;
+      upsert(seed.messages);
+      setHasMore(seed.hasMore);
+      setLoaded(true);
+    }, STALE_WAIT);
+    return () => clearTimeout(t);
+  }, [stale, seed, upsert]);
 
   // Нет снимка в памяти — пробуем диск; скелетон появится, только если и там пусто (или чтение дольше 180 мс).
   useEffect(() => {
@@ -780,7 +801,11 @@ export function ChatView({
       // альбом — одной строкой: ключ, день и подпись автора — по первому сообщению
       const n = albumRun(messages, i);
       // после серой плашки «… добавил(а) …» автор снова подписан — серия прервалась
-      out.push({ kind: 'msg', m, showSender: isGroup && (newDay || prev.sender_id !== m.sender_id || !!prev.service), ...(n > 1 ? { album: messages.slice(i, i + n) } : {}) });
+      const head = newDay || prev.sender_id !== m.sender_id || !!prev.service;
+      // серия одного автора: пузыри склеены (внутренние углы скруглены меньше), как в Telegram
+      const next = messages[i + n];
+      const tail = !next || !sameDay(m.created_at, next.created_at) || next.sender_id !== m.sender_id || !!next.service;
+      out.push({ kind: 'msg', m, showSender: isGroup && head, head, tail, ...(n > 1 ? { album: messages.slice(i, i + n) } : {}) });
       i += n - 1;
     }
     return out.reverse(); // список перевёрнут: свежее снизу
@@ -1045,7 +1070,16 @@ export function ChatView({
     else if (u) openUser(u.is_self ? myId : u.id);
   };
 
+  // «⋮» в шапке: поиск по диалогу и профиль — меню у кнопки
+  const moreRef = useRef<View>(null);
+  const [moreAnchor, setMoreAnchor] = useState<Anchor | null>(null);
+  const openMore = () => moreRef.current?.measureInWindow((x, y, width, height) => setMoreAnchor({ x, y, width, height }));
+  const fromMore = (fn: () => void) => () => {
+    setMoreAnchor(null);
+    setTimeout(fn, 200);
+  };
   // непрочитанные в остальных чатах — на кнопке «назад», как в Telegram
+  const reveal = useReveal(loaded);
   const unreadElsewhere = useChatsSelector((st) => st.chats.reduce((n, x) => (x.id === chatId || x.is_muted ? n : n + (x.unread_count || 0)), 0));
 
   if (error && !head)
@@ -1062,101 +1096,126 @@ export function ChatView({
       </SafeAreaView>
     );
 
-  return (
-    // колонкой на планшете верхний отступ уже дал экран списка
-    <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={embedded ? [] : ['top']}>
-      {search ? (
-        <View style={[styles.header, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
-          <Pressable onPress={() => onBack()} hitSlop={10} style={dim} accessibilityLabel={embedded ? 'Закрыть чат' : 'Назад'}>
-            <Ionicons name={embedded ? 'close' : 'chevron-back'} size={26} color={c.text} />
-          </Pressable>
-          <TextInput
-            autoFocus
-            value={search.q}
-            onChangeText={(q) => setSearch((s) => ({ q, results: q.trim().length < 2 ? [] : (s?.results ?? []), busy: false }))}
-            placeholder="Поиск в диалоге"
-            placeholderTextColor={c.textMuted}
-            style={[styles.searchInput, { backgroundColor: c.surface2, color: c.text }]}
-          />
-          <Pressable onPress={() => setSearch(null)} hitSlop={10} style={dim}>
-            <Text style={{ color: c.accent, fontWeight: '600' }}>Готово</Text>
-          </Pressable>
-        </View>
-      ) : (
-        // Как в Telegram: «назад» с числом непрочитанных в других чатах, имя плашкой посередине,
-        // аватар справа. Звонок, звук, поиск и остальное — в профиле (тап по имени или аватару).
-        <View style={styles.header2}>
-          <Pressable
-            onPress={() => onBack()}
-            hitSlop={6}
-            accessibilityLabel={embedded ? 'Закрыть чат' : unreadElsewhere ? `Назад, непрочитанных ${unreadElsewhere}` : 'Назад'}
-            style={({ pressed }) => [styles.pill, styles.backPill, { backgroundColor: c.surface, borderColor: c.border, opacity: pressed ? 0.7 : 1 }]}
-          >
-            <Ionicons name={embedded ? 'close' : 'chevron-back'} size={24} color={c.text} />
-            {!embedded && unreadElsewhere ? (
-              <View style={[styles.backBadge, { backgroundColor: c.text }]}>
-                <Text style={{ color: c.bg, fontSize: 13, fontWeight: '700' }}>{unreadElsewhere > 999 ? '999+' : unreadElsewhere}</Text>
-              </View>
-            ) : null}
-          </Pressable>
-          {!head ? (
-            <View style={[styles.pill, styles.titlePill, { backgroundColor: c.surface, borderColor: c.border }]}>
-              <HeaderSkeleton />
-            </View>
-          ) : (
-            <Pressable onPress={openInfo} style={({ pressed }) => [styles.pill, styles.titlePill, { backgroundColor: c.surface, borderColor: c.border, opacity: pressed ? 0.7 : 1 }]}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
-                <Text style={{ color: c.text, fontSize: 16, fontWeight: '700', flexShrink: 1 }} numberOfLines={1}>
-                  {title}
-                </Text>
-                {muted ? <Ionicons name="volume-mute" size={14} color={c.textMuted} /> : null}
-              </View>
-              {subtitle ? (
-                <Text style={{ color: typing || u?.status === 'Online' ? c.accent : c.textMuted, fontSize: 12 }} numberOfLines={1}>
-                  {subtitle}
-                </Text>
-              ) : null}
-            </Pressable>
-          )}
-          {head ? (
-            <Pressable onPress={openInfo} accessibilityLabel={head.is_group ? 'Информация о группе' : 'Профиль'} style={dim}>
-              {u?.is_self ? (
-                <Avatar icon="bookmark" size={46} />
-              ) : (
-                <Avatar size={46} url={head.is_group ? head.avatar_url : u?.avatar_url} thumb={head.is_group ? head.avatar_thumb_url : u?.avatar_thumb_url} letter={head.is_group ? head.avatar_letter : u?.avatar_letter} online={u?.status === 'Online'} seed={head.id} />
-              )}
-            </Pressable>
-          ) : (
-            <View style={{ width: 46 }} />
-          )}
-        </View>
-      )}
-
-      <OfflineBanner />
-
-      {/* выделение: своя шапка поверх обычной — сколько выбрано и отмена */}
-      {selecting ? (
+  // шапка и плашки (закреп, выделение) — сплошные полосы над лентой: под ними ничего не просвечивает
+  const pinned = chat?.pinned_message;
+  const bars = selecting ? (
         <View style={[styles.selectBar, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
           <Pressable onPress={() => setSelected(new Set())} hitSlop={10} accessibilityLabel="Отменить выделение">
             <Ionicons name="close" size={24} color={c.text} />
           </Pressable>
           <Text style={{ color: c.text, fontSize: 17, fontWeight: '700', flex: 1 }}>Выбрано: {selected.size}</Text>
         </View>
-      ) : chat?.pinned_message ? (
+      ) : pinned ? (
         // закреплённое сообщение: тап — к нему, крестик — открепить
-        <Pressable onPress={() => onJump(chat.pinned_message!.id)} style={[styles.pinBar, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
+        <Pressable onPress={() => onJump(pinned.id)} style={[styles.pinBar, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
           <View style={[styles.pinLine, { backgroundColor: c.accent }]} />
           <View style={{ flex: 1 }}>
             <Text style={{ color: c.accent, fontSize: 13, fontWeight: '700' }}>Закреплённое сообщение</Text>
             <Text style={{ color: c.text, fontSize: 14 }} numberOfLines={1}>
-              {chat.pinned_message.text || 'Вложение'}
+              {pinned.text || 'Вложение'}
             </Text>
           </View>
           <Pressable onPress={() => pinMessage(null)} hitSlop={10} accessibilityLabel="Открепить">
             <Ionicons name="close" size={20} color={c.textMuted} />
           </Pressable>
         </Pressable>
+      ) : null;
+  const canCall = !!head && !u?.is_self && (isGroup || !!head.other_user);
+  // шапка — сплошная полоса, как в Telegram/WhatsApp: назад, аватар, имя, звонок, видео, «⋮»
+  const topBar = (
+    <View style={[styles.header2, { borderBottomColor: c.border, backgroundColor: c.bg }]}>
+      <Pressable
+        onPress={() => onBack()}
+        hitSlop={8}
+        accessibilityLabel={embedded ? 'Закрыть чат' : unreadElsewhere ? `Назад, непрочитанных ${unreadElsewhere}` : 'Назад'}
+        style={({ pressed }) => [styles.backBtn, { opacity: pressed ? 0.6 : 1 }]}
+      >
+        <Ionicons name={embedded ? 'close' : 'arrow-back'} size={24} color={c.text} />
+        {!embedded && unreadElsewhere ? (
+          <View style={[styles.backBadge, { backgroundColor: c.accentFill }]}>
+            <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{unreadElsewhere > 999 ? '999+' : unreadElsewhere}</Text>
+          </View>
+        ) : null}
+      </Pressable>
+      {!head ? (
+        <View style={{ flex: 1 }}>
+          <HeaderSkeleton />
+        </View>
+      ) : (
+        <Pressable
+          onPress={openInfo}
+          accessibilityLabel={head.is_group ? 'Информация о группе' : 'Профиль'}
+          style={({ pressed }) => [styles.titleBox, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          {u?.is_self ? (
+            <Avatar icon="bookmark" size={40} />
+          ) : (
+            <Avatar size={40} url={head.is_group ? head.avatar_url : u?.avatar_url} thumb={head.is_group ? head.avatar_thumb_url : u?.avatar_thumb_url} letter={head.is_group ? head.avatar_letter : u?.avatar_letter} seed={head.id} />
+          )}
+          <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Text style={{ color: c.text, fontSize: 17, fontWeight: '600', flexShrink: 1 }} numberOfLines={1}>
+                {title}
+              </Text>
+              {muted ? <Ionicons name="volume-mute" size={14} color={c.textMuted} /> : null}
+            </View>
+            {subtitle ? (
+              <Text style={{ color: typing ? c.accent : c.textMuted, fontSize: 13 }} numberOfLines={1}>
+                {subtitle}
+              </Text>
+            ) : null}
+          </View>
+        </Pressable>
+      )}
+      {canCall ? (
+        <>
+          <Pressable onPress={() => onCallBack(false)} hitSlop={6} accessibilityLabel="Аудиозвонок" style={({ pressed }) => [styles.headBtn, { opacity: pressed ? 0.6 : 1 }]}>
+            <Ionicons name="call-outline" size={22} color={c.text} />
+          </Pressable>
+          <Pressable onPress={() => onCallBack(true)} hitSlop={6} accessibilityLabel="Видеозвонок" style={({ pressed }) => [styles.headBtn, { opacity: pressed ? 0.6 : 1 }]}>
+            <Ionicons name="videocam-outline" size={24} color={c.text} />
+          </Pressable>
+        </>
       ) : null}
+      {head ? (
+        <Pressable ref={moreRef} onPress={openMore} hitSlop={6} accessibilityLabel="Ещё" style={({ pressed }) => [styles.headBtn, { opacity: pressed ? 0.6 : 1 }]}>
+          <Ionicons name="ellipsis-vertical" size={22} color={c.text} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+
+  return (
+    // колонкой на планшете верхний отступ уже дал экран списка
+    <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={embedded ? [] : ['top']}>
+      {search ? (
+        <>
+        <View style={[styles.header, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
+            <Pressable onPress={() => onBack()} hitSlop={10} style={dim} accessibilityLabel={embedded ? 'Закрыть чат' : 'Назад'}>
+              <Ionicons name={embedded ? 'close' : 'chevron-back'} size={26} color={c.text} />
+            </Pressable>
+            <TextInput
+              autoFocus
+              value={search.q}
+              onChangeText={(q) => setSearch((s) => ({ q, results: q.trim().length < 2 ? [] : (s?.results ?? []), busy: false }))}
+              placeholder="Поиск в диалоге"
+              placeholderTextColor={c.textMuted}
+              style={[styles.searchInput, { backgroundColor: c.surface2, color: c.text }]}
+            />
+            <Pressable onPress={() => setSearch(null)} hitSlop={10} style={dim}>
+              <Text style={{ color: c.accent, fontWeight: '600' }}>Готово</Text>
+            </Pressable>
+          </View>
+          <OfflineBanner />
+          {bars}
+        </>
+      ) : (
+        <>
+          {topBar}
+          <OfflineBanner />
+          {bars}
+        </>
+      )}
 
       {/* Не KeyboardAvoidingView: на iOS он оставлял пустую полосу над полем после отправки
           многострочного текста. Поднимаем на высоту клавиатуры сами; без неё — отступ под
@@ -1165,6 +1224,8 @@ export function ChatView({
         <View style={{ flex: 1, backgroundColor: c.bg }}>
           {/* фон из «Оформления» — под прозрачной лентой */}
           <ChatWallpaper />
+          {/* скелетон сменяется перепиской мягко (только если чат открылся без снимка) */}
+          <Animated.View style={[{ flex: 1 }, reveal]}>
           <FlatList
             ref={listRef}
             inverted
@@ -1178,8 +1239,11 @@ export function ChatView({
                   m={item.m}
                   album={item.album}
                   showSender={item.showSender}
+                  joinTop={!item.head}
+                  joinBottom={!item.tail}
                   highlighted={highlight !== null && rowHas(item, highlight)}
-                  animate={!!item.m.pending || liveIds.current.has(item.m.id)}
+                  // пришло или отправлено в этом сеансе: появление и «щелчок» статуса (история — без анимаций)
+                  animate={!!item.m.pending || liveIds.current.has(item.m.id) || fresh.current.has(item.m.id)}
                   onLongPress={onMsgLongPress}
                   onOpenImage={setImage}
                   onOpenVideo={onOpenVideo}
@@ -1225,30 +1289,35 @@ export function ChatView({
             }}
             // читаемое не уезжает, когда снизу добавляется сообщение; у самого низа — плавно докручивает к новому
             maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 100 }}
-            contentContainerStyle={{ paddingVertical: 8 }}
+            contentContainerStyle={{ paddingTop: 8, paddingBottom: 8 }}
             // по умолчанию держится ~21 экран пузырей, у каждого жест и анимация; 9 хватает на быстрый
             // скролл без пустот. Пачки поменьше — меньше рывок JS-потока, когда доезжают новые строки.
             // первая порция — на экран и чуть выше; меньше работы во время анимации перехода в чат
-            initialNumToRender={10}
+            // Sentry (TECNO KM4k): открытие чата 740 мс, 12 медленных кадров из 16 — первая порция меньше:
+            // 8 пузырей закрывают экран 720×1600, остальные дорисуются после перехода
+            initialNumToRender={8}
             maxToRenderPerBatch={8}
             windowSize={9}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           />
+          </Animated.View>
 
           {(away || detached) && !search ? (
-            <Pressable
+            <AnimatedPressable
               onPress={toBottom}
-              accessibilityLabel="К последним сообщениям"
-              style={({ pressed }) => [styles.toBottom, { backgroundColor: c.surface, borderColor: c.border, opacity: pressed ? 0.8 : 1 }]}
+              accessibilityLabel={newCount ? `К последним сообщениям, новых ${newCount}` : 'К последним сообщениям'}
+              entering={ZoomIn.springify().damping(14).stiffness(260)}
+              exiting={ZoomOut.duration(150)}
+              style={[styles.toBottom, { backgroundColor: c.surface, borderColor: c.border }]}
             >
               <Ionicons name="chevron-down" size={24} color={c.text} />
               {newCount ? (
-                <View style={[styles.toBottomBadge, { backgroundColor: c.accentFill }]}>
+                <Animated.View key={newCount} entering={ZoomIn.springify().damping(12)} style={[styles.toBottomBadge, { backgroundColor: c.accentFill }]}>
                   <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{newCount > 99 ? '99+' : newCount}</Text>
-                </View>
+                </Animated.View>
               ) : null}
-            </Pressable>
+            </AnimatedPressable>
           ) : null}
 
           <DownloadIndicator />
@@ -1278,6 +1347,7 @@ export function ChatView({
               />
             </View>
           ) : null}
+
         </View>
 
         {selecting ? (
@@ -1334,6 +1404,28 @@ export function ChatView({
           </Animated.View>
         ) : null}
       </Animated.View>
+
+      {/* «⋮» в шапке */}
+      <FocusMenu
+        visible={!!moreAnchor}
+        onClose={() => setMoreAnchor(null)}
+        anchor={moreAnchor}
+        align="right"
+        focused={
+          moreAnchor ? (
+            <View style={[styles.headBtn, { width: moreAnchor.width, height: moreAnchor.height }]}>
+              <Ionicons name="ellipsis-vertical" size={22} color={c.text} />
+            </View>
+          ) : null
+        }
+        menu={
+          <MenuCard width={240}>
+            <MenuItem icon="search" label="Поиск" onPress={fromMore(() => setSearch({ q: '', results: [], busy: false }))} />
+            <MenuDivider />
+            <MenuItem icon={head?.is_group ? 'people-outline' : 'person-outline'} label={head?.is_group ? 'О группе' : 'Профиль'} onPress={fromMore(openInfo)} />
+          </MenuCard>
+        }
+      />
 
       {/* долгое нажатие на сообщение — как в Telegram: фон размыт, сообщение в фокусе, реакции над ним, действия под ним */}
       <FocusMenu
@@ -1480,13 +1572,14 @@ export function ChatView({
 
 const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  header2: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 6 },
-  pill: { height: 46, borderRadius: 23, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
-  backPill: { flexDirection: 'row', gap: 4, paddingLeft: 8, paddingRight: 10, minWidth: 46 },
-  backBadge: { minWidth: 26, height: 22, borderRadius: 11, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
-  titlePill: { flex: 1, paddingHorizontal: 14 },
+  header2: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingLeft: 4, paddingRight: 4, height: 60, borderBottomWidth: StyleSheet.hairlineWidth },
+  backBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  backBadge: { position: 'absolute', top: 2, right: -2, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
+  titleBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4, paddingRight: 4 },
+  headBtn: { width: 42, height: 44, alignItems: 'center', justifyContent: 'center' },
   searchInput: { flex: 1, height: 40, borderRadius: 12, paddingHorizontal: 12, fontSize: 15 },
   result: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  // закреп — полоса под шапкой
   pinBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   pinLine: { width: 3, alignSelf: 'stretch', borderRadius: 2 },
   selectBar: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },

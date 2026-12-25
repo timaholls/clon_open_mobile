@@ -24,7 +24,7 @@ X-ChatCom-Timestamp: unix-секунды, допуск ±300 с
 X-ChatCom-Signature: hex(HMAC_SHA256(MOBILE_APP_API_SECRET, "{client}:{ts}:{METHOD}:{path}"))
 ```
 `path` — без query-строки, со слешем на конце. Работает для `/api/login/`, `/api/captcha/`,
-`/api/profile/`, `/logout/`, `/messenger/api/*`. Подпись — не аутентификация.
+`/api/profile/`, `/api/account/delete/`, `/logout/`, `/messenger/api/*`. Подпись — не аутентификация.
 
 ## Вход
 
@@ -39,6 +39,10 @@ X-ChatCom-Signature: hex(HMAC_SHA256(MOBILE_APP_API_SECRET, "{client}:{ts}:{METH
 - `POST /logout/` → 302 (HTML). Перед ним — `fcm/unregister`.
 - `GET|POST /api/profile/` → `{id, username, email, full_name, departments[], avatar_letter, avatar_url}`;
   POST multipart: файл `avatar` (≤5 МБ) или `action=remove_avatar`.
+- `POST /api/account/delete/` (JSON) `{password}` → `{ok:true}`; 403 `{error}` — неверный пароль.
+  Удаление своей учётки (RuStore п. 5.4): обезличивание — неактивна, без пароля, ФИО → «Удалённый
+  пользователь», почта/аватар/Telegram/Bitrix стёрты, токены push и входа удалены, сессия закрыта.
+  Сообщения в чатах остаются. Экран — `src/app/account.tsx` (Настройки → Учётная запись).
 
 ## Объекты
 

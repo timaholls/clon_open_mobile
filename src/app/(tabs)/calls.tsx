@@ -1,10 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, Share, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { ActivityIndicator, Platform, Pressable, RefreshControl, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useTabBarSpace } from '@/components/GlassTabBar';
 import { RowsSkeleton } from '@/components/Skeleton';
-import { Avatar, Button, Empty, ErrorState, IconButton } from '@/components/ui';
+import { Avatar, Button, Empty, ErrorState, IconButton, LargeTitle, Segmented, useCollapsingTitle, useReveal } from '@/components/ui';
+import Animated from 'react-native-reanimated';
 import { useAuth } from '@/lib/auth';
 import { useCached } from '@/lib/cache';
 import { callsAvailable, isOver, joinCall, startCall } from '@/lib/calls';
@@ -25,40 +27,33 @@ const fetchHistory = fetchCallHistory;
 export default function Calls() {
   const c = useColors();
   const [tab, setTab] = useState<'recent' | 'conf'>('recent');
-  return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top']}>
-      <View style={styles.header}>
-        <Text style={[styles.title, { color: c.text }]}>Звонки</Text>
-        <IconButton name="add" label="Новая конференция" onPress={() => router.navigate('/new-conference')} />
-      </View>
+  const { onScroll, bar } = useCollapsingTitle('Звонки');
+  // заголовок, подсказка и сегменты — в начале списка: уезжают с прокруткой
+  const header = (
+    <>
+      <LargeTitle title="Звонки" right={<IconButton name="add" label="Новая конференция" onPress={() => router.navigate('/new-conference')} />} />
       {!callsAvailable() ? (
         <View style={[styles.note, { backgroundColor: c.surface2 }]}>
           <Ionicons name="information-circle-outline" size={20} color={c.accent} />
           <Text style={{ flex: 1, color: c.text, fontSize: 14 }}>{lkUnavailable}</Text>
         </View>
       ) : null}
-      <View style={[styles.tabs, { borderBottomColor: c.border }]}>
-        {(
-          [
+      <View style={styles.tabs}>
+        <Segmented
+          items={[
             ['recent', 'Недавние'],
             ['conf', 'Конференции'],
-          ] as const
-        ).map(([key, label]) => {
-          const on = tab === key;
-          return (
-            <Pressable
-              key={key}
-              onPress={() => setTab(key)}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: on }}
-              style={({ pressed }) => [styles.tab, on && { borderBottomColor: c.accent }, pressed && { opacity: 0.7 }]}
-            >
-              <Text style={{ color: on ? c.text : c.textMuted, fontWeight: on ? '700' : '500' }}>{label}</Text>
-            </Pressable>
-          );
-        })}
+          ] as const}
+          value={tab}
+          onChange={setTab}
+        />
       </View>
-      {tab === 'recent' ? <Recent /> : <Conferences />}
+    </>
+  );
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top']}>
+      {tab === 'recent' ? <Recent header={header} onScroll={onScroll} /> : <Conferences header={header} onScroll={onScroll} />}
+      {bar}
     </SafeAreaView>
   );
 }
@@ -77,8 +72,11 @@ function useLive(reload: () => unknown, types: string[]) {
   useEffect(() => socket.subscribe((e) => key.split(',').includes(e?.type) && fresh()), [key, fresh]);
 }
 
-function Recent() {
+type ListProps = { header: ReactElement; onScroll: ReturnType<typeof useCollapsingTitle>['onScroll'] };
+
+function Recent({ header, onScroll }: ListProps) {
   const c = useColors();
+  const barSpace = useTabBarSpace();
   const { user } = useAuth();
   const { data, error, reload } = useCached('calls_history', () => fetchHistory(0), true);
   const [more, setMore] = useState<Page | null>(null); // следующие страницы
@@ -99,10 +97,22 @@ function Recent() {
       .finally(() => (loading.current = false));
   };
 
-  if (!data) return error ? <ErrorState text={error} onRetry={reload} /> : <RowsSkeleton count={10} avatar={46} rowStyle={styles.row} />;
+  const reveal = useReveal(!!data);
+  if (!data)
+    return (
+      <>
+        {header}
+        {error ? <ErrorState text={error} onRetry={reload} /> : <RowsSkeleton count={10} avatar={46} rowStyle={styles.row} />}
+      </>
+    );
   return (
-    <FlatList
+    <Animated.FlatList
+      style={reveal}
+      onScroll={onScroll}
+      scrollEventThrottle={16}
+      ListHeaderComponent={header}
       data={list}
+      contentContainerStyle={{ paddingBottom: barSpace }}
       keyExtractor={(x) => x.id}
       renderItem={({ item }) => <HistoryRow call={item} me={user?.id ?? 0} />}
       onEndReached={loadMore}
@@ -179,16 +189,29 @@ const HistoryRow = memo(function HistoryRow({ call, me }: { call: Call; me: numb
   );
 });
 
-function Conferences() {
+function Conferences({ header, onScroll }: ListProps) {
   const c = useColors();
+  const barSpace = useTabBarSpace();
   const { data, error, reload } = useCached('calls_conferences', fetchConferences, true);
   const [refreshing, setRefreshing] = useState(false);
   useLive(reload, ['call_incoming', 'call_updated', 'call_ended']);
 
-  if (!data) return error ? <ErrorState text={error} onRetry={reload} /> : <RowsSkeleton count={4} avatar={46} rowStyle={styles.row} />;
+  const reveal = useReveal(!!data);
+  if (!data)
+    return (
+      <>
+        {header}
+        {error ? <ErrorState text={error} onRetry={reload} /> : <RowsSkeleton count={4} avatar={46} rowStyle={styles.row} />}
+      </>
+    );
   return (
-    <FlatList
+    <Animated.FlatList
+      style={reveal}
+      onScroll={onScroll}
+      scrollEventThrottle={16}
+      ListHeaderComponent={header}
       data={data}
+      contentContainerStyle={{ paddingBottom: barSpace }}
       keyExtractor={(x) => x.id}
       renderItem={({ item }) => <ConferenceRow call={item} c={c} />}
       ListEmptyComponent={
@@ -249,11 +272,8 @@ const ConferenceRow = memo(function ConferenceRow({ call, c }: { call: Call; c: 
 });
 
 const styles = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginTop: 12 },
-  title: { fontSize: 30, fontWeight: '800' },
   note: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginTop: 12, padding: 12, borderRadius: 14 },
-  tabs: { flexDirection: 'row', gap: 4, paddingHorizontal: 12, marginTop: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  tab: { paddingHorizontal: 8, paddingVertical: 10, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  tabs: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   meta: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
   join: { height: 36, paddingHorizontal: 14, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },

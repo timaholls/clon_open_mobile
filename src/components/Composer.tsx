@@ -388,7 +388,7 @@ export function Composer({ ref, ...p }: Props) {
                 style={({ pressed }) => [styles.side, { backgroundColor: attachMenu ? c.accentFill : c.surface2, opacity: pressed ? 0.7 : 1 }]}
                 accessibilityLabel={attachMenu ? 'Закрыть «Прикрепить»' : 'Прикрепить'}
               >
-                <Ionicons name={attachMenu ? 'close' : 'attach'} size={26} color={attachMenu ? '#fff' : c.text} style={attachMenu ? undefined : styles.clip} />
+                <Ionicons name={attachMenu ? 'close' : 'add'} size={28} color={attachMenu ? '#fff' : c.text} />
               </Pressable>
             ) : null}
             <View style={[styles.inputBox, { backgroundColor: c.surface2 }]}>
@@ -442,11 +442,11 @@ export function Composer({ ref, ...p }: Props) {
               setHolding(false);
               stopRecording(true);
             }}
-            // микрофон — нейтральный кружок, как скрепка; зелёный — только во время записи
-            style={({ pressed }) => [styles.side, { backgroundColor: recording ? c.accentFill : c.surface2, opacity: pressed ? 0.7 : 1 }]}
+            // микрофон — залитая зелёная кнопка, как «отправить»: главное действие поля всегда заметно
+            style={({ pressed }) => [styles.side, { backgroundColor: c.accentFill, opacity: pressed ? 0.7 : 1 }]}
             accessibilityLabel={recording ? 'Отправить голосовое' : 'Записать голосовое (удерживайте)'}
           >
-            <Ionicons name={recording ? 'send' : 'mic-outline'} size={recording ? 18 : 22} color={recording ? '#fff' : c.text} />
+            <Ionicons name={recording ? 'send' : 'mic'} size={recording ? 18 : 22} color="#fff" />
           </Pressable>
         )}
       </View>
@@ -482,11 +482,10 @@ const styles = StyleSheet.create({
   wrap: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingTop: 8 },
   row: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   // кнопки по бокам — круглые, поле — пилюля (как в Telegram)
-  side: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
-  clip: { transform: [{ rotate: '45deg' }] }, // скрепка наклонена, как привычный значок вложения
-  inputBox: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', borderRadius: 21 },
-  input: { flex: 1, minHeight: 42, maxHeight: 140, paddingLeft: 14, paddingRight: 4, paddingTop: 11, paddingBottom: 11, fontSize: 16 },
-  emojiBtn: { width: 38, height: 42, alignItems: 'center', justifyContent: 'center' },
+  side: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  inputBox: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', borderRadius: 22 },
+  input: { flex: 1, minHeight: 44, maxHeight: 140, paddingLeft: 14, paddingRight: 4, paddingTop: 11, paddingBottom: 11, fontSize: 16 },
+  emojiBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
   mode: { flexDirection: 'row', alignItems: 'center', gap: 10, borderLeftWidth: 3, paddingLeft: 10, marginBottom: 8, marginHorizontal: 4 },
   recBox: { flex: 1, height: 42, borderRadius: 18, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 },
   recDot: { width: 10, height: 10, borderRadius: 5, marginRight: 10 },

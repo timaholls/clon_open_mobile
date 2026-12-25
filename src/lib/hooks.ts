@@ -28,3 +28,10 @@ export function tap() {
     : Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
   ).catch(() => {});
 }
+
+/** Едва заметный «щелчок» — переключение вкладок и сегментов. */
+export function tick() {
+  if (!getSettings().vibration) return;
+  (Platform.OS === 'android' ? Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Segment_Tick) : Haptics.selectionAsync()).catch(() => {});
+}
+

@@ -3,7 +3,7 @@ import { BlurView } from 'expo-blur';
 import { createContext, useEffect, useState, type ReactNode } from 'react';
 import { Keyboard, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { IconName } from '@/components/ui';
 import { tap } from '@/lib/hooks';
@@ -72,11 +72,17 @@ function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: 
   // на iOS (Fabric) Reanimated при переносе элемента с идущей entering-анимацией вставляет его
   // заново в рамке первого кадра, когда высоты ещё не измерены, — меню оставалось у часов,
   // реакции — за верхним краем. Переносит Fabric сам: View из одних отступов он схлопывает.
+  // прозрачность — ровно, масштаб — пружиной с лёгким перелётом: меню «выпрыгивает» из пальца,
+  // как контекстные меню iOS; зажатый элемент чуть «приподнимается» навстречу
   const shown = useSharedValue(0);
+  const grow = useSharedValue(0);
   useEffect(() => {
-    if (ready) shown.set(withTiming(1, { duration: 180 }));
-  }, [ready, shown]);
-  const pop = useAnimatedStyle(() => ({ opacity: shown.get(), transform: [{ scale: 0.8 + 0.2 * shown.get() }] }));
+    if (!ready) return;
+    shown.set(withTiming(1, { duration: 160 }));
+    grow.set(withSpring(1, { damping: 15, stiffness: 300, mass: 0.7 }));
+  }, [ready, shown, grow]);
+  const pop = useAnimatedStyle(() => ({ opacity: shown.get(), transform: [{ scale: 0.6 + 0.4 * grow.get() }] }));
+  const lift = useAnimatedStyle(() => ({ transform: [{ scale: 0.97 + 0.03 * grow.get() }] }));
 
   // Раскладка: [реакции] [элемент] [меню]. Элемент — ровно в рамке настоящего (anchor), а не
   // по высоте копии: копия могла разойтись по высоте, и меню наезжало на сообщение.
@@ -127,7 +133,9 @@ function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: 
         style={[styles.abs, { top: elTop }, anchor ? { left: anchor.x, width: anchor.width, height: elH, overflow: 'hidden' } : { left: 0, right: 0 }]}
         onLayout={anchor ? undefined : (e) => setFocusH(e.nativeEvent.layout.height)}
       >
-        <FocusRoom.Provider value={room}>{focused}</FocusRoom.Provider>
+        <Animated.View style={lift}>
+          <FocusRoom.Provider value={room}>{focused}</FocusRoom.Provider>
+        </Animated.View>
       </View>
 
       <View onLayout={(e) => setMenuH(e.nativeEvent.layout.height)} style={[styles.abs, side, { top: elTop + elH + gap }]}>
@@ -169,6 +177,6 @@ const android = Platform.OS === 'android';
 
 const styles = StyleSheet.create({
   abs: { position: 'absolute' },
-  card: { borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden', paddingVertical: 4 },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 18, paddingVertical: 12 },
+  card: { borderRadius: 22, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden', paddingVertical: 4, boxShadow: '0 12px 32px rgba(0, 0, 0, 0.25)' },
+  item: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 18, minHeight: 48, paddingVertical: 10 },
 });

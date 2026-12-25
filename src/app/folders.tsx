@@ -4,7 +4,8 @@ import { Alert, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, 
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ChatAvatar, chatTitle } from '@/components/ChatRow';
 import { Bone, RowsSkeleton, Skeleton } from '@/components/Skeleton';
-import { Button, Card, Empty, ErrorState, Row, ScreenHeader, SectionLabel, Sheet } from '@/components/ui';
+import { Button, Card, Empty, ErrorState, Row, ScreenHeader, SectionLabel, Sheet, DIALOG_IN } from '@/components/ui';
+import Animated from 'react-native-reanimated';
 import { api } from '@/lib/api';
 import { useCached } from '@/lib/cache';
 import { useColors } from '@/lib/theme';
@@ -109,7 +110,7 @@ export default function Folders() {
         {/* обёртка на весь экран: поднимает диалог над клавиатурой, отступы — у внутреннего center */}
         <KeyboardAvoidingView behavior="padding" style={styles.dim}>
           <View style={styles.center}>
-            <View style={[styles.dialog, { backgroundColor: c.surface }]}>
+            <Animated.View entering={DIALOG_IN} style={[styles.dialog, { backgroundColor: c.surface }]}>
               <Text style={{ color: c.text, fontSize: 18, fontWeight: '700', marginBottom: 12 }}>{name?.folder ? 'Переименовать папку' : 'Новая папка'}</Text>
               <TextInput
                 autoFocus
@@ -128,7 +129,7 @@ export default function Folders() {
                   <Button title="Сохранить" onPress={saveName} disabled={!name?.value.trim()} />
                 </View>
               </View>
-            </View>
+            </Animated.View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -209,7 +210,7 @@ function FolderChats({ folder, onClose }: { folder: Folder; onClose: () => void 
             ) : inside.length ? (
               inside.map((ch) => item(ch, false))
             ) : (
-              <Text style={{ color: c.textMuted, padding: 16 }}>Пусто</Text>
+              <Text style={{ color: c.textMuted, padding: 16, fontSize: 15 }}>В папке пока нет чатов — добавьте их из списка ниже.</Text>
             )}
           </Card>
           {available.length ? (
@@ -227,7 +228,7 @@ function FolderChats({ folder, onClose }: { folder: Folder; onClose: () => void 
 const styles = StyleSheet.create({
   dim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)' },
   center: { flex: 1, justifyContent: 'center', padding: 24 },
-  dialog: { borderRadius: 20, padding: 20 },
+  dialog: { borderRadius: 28, borderCurve: 'continuous', padding: 20, boxShadow: '0 16px 40px rgba(0, 0, 0, 0.3)' },
   input: { height: 48, borderRadius: 12, paddingHorizontal: 14, fontSize: 16, marginBottom: 12 },
   chat: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   rowSkel: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },

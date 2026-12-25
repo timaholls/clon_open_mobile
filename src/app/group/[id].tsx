@@ -10,7 +10,8 @@ import { ChatQuickActions } from '@/components/ChatQuickActions';
 import { Gallery } from '@/components/media';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { Bone, RowsSkeleton, Skeleton } from '@/components/Skeleton';
-import { Avatar, Button, Card, ErrorState, Row, ScreenHeader, SectionLabel, Sheet, type SheetAction } from '@/components/ui';
+import { Avatar, Button, Card, ErrorState, Row, ScreenHeader, SectionLabel, Sheet, type SheetAction, AVATAR_IN, DIALOG_IN } from '@/components/ui';
+import Animated from 'react-native-reanimated';
 import { UserList } from '@/components/UserPicker';
 import { absUrl, api, formFile } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
@@ -277,6 +278,7 @@ export default function GroupInfo() {
             {title ? (
               <View style={{ alignItems: 'center' }}>
                 {/* создатель и админ — меню (открыть, сменить, удалить); остальные — сразу фото на весь экран */}
+                <Animated.View entering={AVATAR_IN}>
                 <Pressable
                   onPress={canManage ? () => setAvatarMenu(true) : avatarUrl ? () => setPhoto(true) : undefined}
                   disabled={!canManage && !avatarUrl}
@@ -289,6 +291,7 @@ export default function GroupInfo() {
                     </View>
                   ) : null}
                 </Pressable>
+                </Animated.View>
                 <Text style={[styles.name, { color: c.text }]}>{title}</Text>
                 {info ? (
                   <Text style={{ color: c.textMuted, marginTop: 4 }}>{membersLabel(info.members.length)}</Text>
@@ -435,7 +438,7 @@ export default function GroupInfo() {
         {/* обёртка на весь экран: поднимает диалог над клавиатурой, отступы — у внутреннего center */}
         <KeyboardAvoidingView behavior="padding" style={styles.dim}>
           <View style={styles.center}>
-            <View style={[styles.dialog, { backgroundColor: c.surface }]}>
+            <Animated.View entering={DIALOG_IN} style={[styles.dialog, { backgroundColor: c.surface }]}>
               <Text style={{ color: c.text, fontSize: 18, fontWeight: '700', marginBottom: 12 }}>Группа</Text>
               <TextInput
                 value={edit?.title}
@@ -460,7 +463,7 @@ export default function GroupInfo() {
                   <Button title="Сохранить" onPress={saveInfo} loading={saving} />
                 </View>
               </View>
-            </View>
+            </Animated.View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -474,6 +477,6 @@ const styles = StyleSheet.create({
   member: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   dim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)' },
   center: { flex: 1, justifyContent: 'center', padding: 24 },
-  dialog: { borderRadius: 20, padding: 20 },
+  dialog: { borderRadius: 28, borderCurve: 'continuous', padding: 20, boxShadow: '0 16px 40px rgba(0, 0, 0, 0.3)' },
   input: { height: 48, borderRadius: 12, paddingHorizontal: 14, fontSize: 16, marginBottom: 12 },
 });

@@ -4,12 +4,13 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router, usePathname } from 'expo-router';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
-import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FullWindowOverlay } from 'react-native-screens';
 import { Avatar, type IconName } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
 import { acceptCall, callFace, callsAvailable, declineCall, startCallService, stopCallService, useCall, type CallState } from '@/lib/calls';
+import { useLowMotion } from '@/lib/motion';
 import { fmtDuration } from '@/lib/format';
 
 // Экран звонка — в одной гамме в обеих темах, как у Telegram: зелёный градиент и белый текст.
@@ -188,7 +189,7 @@ export function CallStage({
 
 /** Расходящееся кольцо вокруг аватара, пока звонок не принят. */
 function Pulse({ active, size, children }: { active: boolean; size: number; children: ReactNode }) {
-  const reduce = useReducedMotion();
+  const reduce = useLowMotion();
   const p = useSharedValue(0);
   const on = active && !reduce;
   useEffect(() => {
