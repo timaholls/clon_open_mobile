@@ -47,3 +47,4 @@ yarn-error.*
 .venv/
 # тестовый бэкенд: имя не на .env — такие Metro затягивает в сборку как модули
 test-backend.env.local
+*.apk
