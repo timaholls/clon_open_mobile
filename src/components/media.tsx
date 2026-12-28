@@ -7,10 +7,11 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, { FadeOut, runOnJS, useAnimatedStyle, useSharedValue, withTiming, ZoomIn, type SharedValue } from 'react-native-reanimated';
+import Animated, { Easing, FadeOut, runOnJS, useAnimatedStyle, useSharedValue, withTiming, ZoomIn, type SharedValue } from 'react-native-reanimated';
+import type { Anchor } from '@/components/FocusMenu';
+import { Press } from '@/components/Press';
 import { NetImage } from '@/components/NetImage';
 import type { IconName } from '@/components/ui';
-import { tap } from '@/lib/hooks';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { absUrl } from '@/lib/api';
 import { fmtDuration } from '@/lib/format';
@@ -213,6 +214,7 @@ function ZoomableImage({
   );
 }
 
+const GALLERY_OUT = 210;
 export type GalleryItem = { id: number; uri: string; thumb?: string | null };
 export type GalleryAction = { label: string; icon: IconName; onPress: (item: GalleryItem) => void; danger?: boolean };
 
@@ -225,14 +227,17 @@ export function Gallery({
   index,
   onClose,
   actions = [],
+  origin,
 }: {
   items: GalleryItem[];
   index: number | null;
   onClose: () => void;
   actions?: GalleryAction[];
+  /** где на экране миниатюра, по которой нажали: фото вырастает из неё и в неё же возвращается */
+  origin?: Anchor | null;
 }) {
   const insets = useSafeAreaInsets();
-  const { width: W } = useWindowDimensions();
+  const { width: W, height: H } = useWindowDimensions();
   const open = index !== null && !!items[index];
   // последний показ держим, пока Modal затухает (на iOS она рисуется до onDismiss)
   // сравниваем по содержимому: вызывающие собирают массив заново на каждом рендере
@@ -254,17 +259,54 @@ export function Gallery({
     setMenu(false); // меню прошлого показа не открывается вместе с новым фото
   }, [open, index, dismissY]);
 
-  const bg = useAnimatedStyle(() => ({ opacity: 1 - Math.min(Math.abs(dismissY.get()) / 500, 0.7) }));
-  const chrome = useAnimatedStyle(() => ({ opacity: 1 - Math.min(Math.abs(dismissY.get()) / 120, 1) }));
+  // Появление и уход: 0 — фото на месте миниатюры, 1 — на весь экран. Окно убирает таймер, а не
+  // колбэк анимации: потерянный колбэк оставил бы невидимое окно поверх чата.
+  const enter = useSharedValue(0);
+  const [mounted, setMounted] = useState(open);
+  const [from, setFrom] = useState<Anchor | null>(null);
+  if (open && !mounted) setMounted(true);
+  if (open && origin && from !== origin) setFrom(origin);
+  useEffect(() => {
+    if (open) {
+      enter.set(withTiming(1, { duration: 240, easing: Easing.out(Easing.cubic) }));
+      return;
+    }
+    enter.set(withTiming(0, { duration: GALLERY_OUT, easing: Easing.out(Easing.quad) }));
+    dismissY.set(withTiming(0, { duration: GALLERY_OUT }));
+    const t = setTimeout(() => {
+      setMounted(false);
+      setFrom(null);
+    }, GALLERY_OUT);
+    return () => clearTimeout(t);
+  }, [open, enter, dismissY]);
+  // пролистали к другому фото — его миниатюра в другом месте: просто гаснет, чуть уменьшаясь
+  const home = from && shown && cur === shown.index ? from : null;
+  // ширина, которую фото занимает на экране целиком (contain), — от неё масштаб до миниатюры
+  const full = home ? Math.min(W, (H * home.width) / home.height) : W;
+  const k = home ? home.width / full : 0.9;
+  const dx = home ? home.x + home.width / 2 - W / 2 : 0;
+  const dy = home ? home.y + home.height / 2 - H / 2 : 0;
+  const flat = !!home;
+  const zoom = useAnimatedStyle(() => {
+    const t = enter.get();
+    return {
+      // из миниатюры — сразу видимым: иначе на её месте моргнула бы пустота
+      opacity: flat ? Math.min(1, t * 6) : t,
+      transform: [{ translateX: dx * (1 - t) }, { translateY: dy * (1 - t) }, { scale: k + (1 - k) * t }],
+    };
+  });
+  const bg = useAnimatedStyle(() => ({ opacity: enter.get() * (1 - Math.min(Math.abs(dismissY.get()) / 500, 0.7)) }));
+  const chrome = useAnimatedStyle(() => ({ opacity: enter.get() * (1 - Math.min(Math.abs(dismissY.get()) / 120, 1)) }));
   const list = shown?.items ?? [];
   const item = list[cur];
 
   return (
-    <Modal visible={open} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+    <Modal visible={mounted} transparent animationType="none" onRequestClose={onClose} statusBarTranslucent>
       {open ? <StatusBar style="light" /> : null}
       <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: '#000' }, bg]} />
       {/* Modal на Android — отдельное окно: жестам нужен свой корень */}
-      <GestureHandlerRootView style={{ flex: 1 }}>
+      <GestureHandlerRootView style={{ flex: 1 }} pointerEvents={open ? 'auto' : 'none'}>
+        <Animated.View style={[{ flex: 1 }, zoom]}>
         {shown ? (
           <FlatList
             data={list}
@@ -282,27 +324,25 @@ export function Gallery({
             )}
           />
         ) : null}
+        </Animated.View>
       </GestureHandlerRootView>
       <Animated.View style={[styles.viewerBar, { top: insets.top + 8 }, chrome]}>
-        <Pressable onPress={onClose} style={btnStyle} accessibilityLabel="Закрыть">
+        <Press onPress={onClose} style={styles.viewerBtn} accessibilityLabel="Закрыть">
           <Ionicons name="close" size={24} color="#fff" />
-        </Pressable>
+        </Press>
         {list.length > 1 ? (
           <Text style={styles.counter}>
             {cur + 1} из {list.length}
           </Text>
         ) : null}
         {actions.length ? (
-          <Pressable
-            onPress={() => {
-              tap();
-              setMenu(true);
-            }}
-            style={btnStyle}
+          <Press
+            onPress={() => setMenu(true)}
+            style={styles.viewerBtn}
             accessibilityLabel="Действия"
           >
             <Ionicons name="ellipsis-horizontal" size={22} color="#fff" />
-          </Pressable>
+          </Press>
         ) : (
           <View style={{ width: 44 }} />
         )}
@@ -318,7 +358,7 @@ export function Gallery({
             style={[styles.viewerMenu, { top: insets.top + 60 }]}
           >
             {actions.map((a, i) => (
-              <Pressable
+              <Press
                 key={a.label}
                 onPress={() => {
                   setMenu(false);
@@ -326,11 +366,11 @@ export function Gallery({
                   if (item) setTimeout(() => a.onPress(item), 150);
                 }}
                 accessibilityRole="button"
-                style={({ pressed }) => [styles.viewerMenuItem, i > 0 && styles.viewerMenuSep, pressed && { backgroundColor: 'rgba(255,255,255,0.12)' }]}
+                style={[styles.viewerMenuItem, i > 0 && styles.viewerMenuSep]}
               >
                 <Text style={{ color: a.danger ? '#f87171' : '#fff', fontSize: 16.5, flex: 1 }}>{a.label}</Text>
                 <Ionicons name={a.icon} size={20} color={a.danger ? '#f87171' : '#fff'} />
-              </Pressable>
+              </Press>
             ))}
           </Animated.View>
         </>
@@ -376,13 +416,13 @@ function VideoBody({ uri, onClose }: { uri: string; onClose: () => void }) {
         nativeControls
         fullscreenOptions={{ enable: true }}
       />
-      <Pressable
+      <Press
         onPress={onClose}
-        style={({ pressed }) => [styles.viewerBtn, { position: 'absolute', top: insets.top + 8, left: 12, opacity: pressed ? 0.7 : 1 }]}
+        style={[styles.viewerBtn, { position: 'absolute', top: insets.top + 8, left: 12 }]}
         accessibilityLabel="Закрыть"
       >
         <Ionicons name="close" size={24} color="#fff" />
-      </Pressable>
+      </Press>
     </View>
   );
 }
@@ -419,13 +459,13 @@ export function AudioBubble({ url, color, muted }: { url: string; color: string;
   const [active, setActive] = useState(false);
   if (!active) {
     return (
-      <Pressable onPress={() => setActive(true)} style={styles.audio} accessibilityLabel="Воспроизвести">
+      <Press onPress={() => setActive(true)} style={styles.audio} accessibilityLabel="Воспроизвести">
         <View style={[styles.play, { backgroundColor: color }]}>
           <Ionicons name="play" size={18} color="#fff" />
         </View>
         <Wave url={url} progress={0} color={color} muted={muted} />
         <Text style={{ color: muted, fontSize: 12, width: 36 }}>0:00</Text>
-      </Pressable>
+      </Press>
     );
   }
   return <ActiveAudio url={url} color={color} muted={muted} />;
@@ -476,23 +516,22 @@ function ActiveAudio({ url, color, muted }: { url: string; color: string; muted:
   const nextRate = () => update({ voiceRate: RATES[(RATES.indexOf(voiceRate) + 1) % RATES.length] });
   return (
     <View style={styles.audio}>
-      <Pressable onPress={toggle} style={[styles.play, { backgroundColor: color }]} accessibilityLabel={st.playing ? 'Пауза' : 'Воспроизвести'}>
+      <Press onPress={toggle} style={[styles.play, { backgroundColor: color }]} accessibilityLabel={st.playing ? 'Пауза' : 'Воспроизвести'}>
         {!st.isLoaded ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name={st.playing ? 'pause' : 'play'} size={18} color="#fff" />}
-      </Pressable>
-      <Pressable onPress={toggle} style={{ flex: 1 }}>
+      </Press>
+      <Press onPress={toggle} style={{ flex: 1 }}>
         <Wave url={url} progress={progress} color={color} muted={muted} />
-      </Pressable>
+      </Press>
       <View style={{ alignItems: 'flex-end', gap: 2 }}>
         <Text style={{ color: muted, fontSize: 12 }}>{fmtDuration(st.playing ? st.currentTime : st.duration || 0)}</Text>
-        <Pressable onPress={nextRate} hitSlop={8} style={[styles.rate, { borderColor: muted }]} accessibilityLabel="Скорость воспроизведения">
+        <Press onPress={nextRate} hitSlop={8} style={[styles.rate, { borderColor: muted }]} accessibilityLabel="Скорость воспроизведения">
           <Text style={{ color: muted, fontSize: 11, fontWeight: '700' }}>{String(voiceRate).replace('.', ',')}×</Text>
-        </Pressable>
+        </Press>
       </View>
     </View>
   );
 }
 
-const btnStyle = ({ pressed }: { pressed: boolean }) => [styles.viewerBtn, { opacity: pressed ? 0.7 : 1 }];
 
 const styles = StyleSheet.create({
   viewerBar: { position: 'absolute', left: 12, right: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

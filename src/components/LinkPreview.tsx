@@ -1,6 +1,7 @@
 import { Image } from 'expo-image';
 import { memo, useEffect, useState } from 'react';
-import { Linking, Pressable, Text } from 'react-native';
+import { Linking, Text } from 'react-native';
+import { Press } from '@/components/Press';
 import { absUrl, api } from '@/lib/api';
 import type { LinkPreview as Preview } from '@/lib/types';
 
@@ -41,11 +42,12 @@ export const LinkPreview = memo(function LinkPreview({ url, color, muted, accent
   if (!data) return null;
   const image = absUrl(data.image);
   return (
-    <Pressable
+    <Press
+      scaleTo={0.98}
       onPress={() => Linking.openURL(url).catch(() => {})}
       onLongPress={onLongPress}
       delayLongPress={250}
-      style={({ pressed }) => ({ borderLeftWidth: 3, borderLeftColor: accent, paddingLeft: 8, marginTop: 6, width: 240, opacity: pressed ? 0.7 : 1 })}
+      style={{ borderLeftWidth: 3, borderLeftColor: accent, paddingLeft: 8, marginTop: 6, width: 240 }}
     >
       {data.site_name ? (
         <Text style={{ color: accent, fontWeight: '700', fontSize: 13 }} numberOfLines={1}>
@@ -64,6 +66,6 @@ export const LinkPreview = memo(function LinkPreview({ url, color, muted, accent
       ) : null}
       {/* высота фиксированная: лента не прыгает, когда картинка догрузится */}
       {image ? <Image source={image} style={{ height: 120, borderRadius: 10, marginTop: 6, backgroundColor: '#0002' }} contentFit="cover" cachePolicy="memory-disk" /> : null}
-    </Pressable>
+    </Press>
   );
 });

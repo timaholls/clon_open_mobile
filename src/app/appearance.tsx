@@ -3,8 +3,9 @@ import { File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Press } from '@/components/Press';
 import { WALLPAPERS, WallpaperFill } from '@/components/ChatWallpaper';
 import { Button, Card, Row, ScreenHeader, SectionLabel } from '@/components/ui';
 import { FONT_SCALES, THEMES, useSettings } from '@/lib/settings';
@@ -124,30 +125,30 @@ export default function Appearance() {
             accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
             onAccessibilityAction={(e) => setStep(step + (e.nativeEvent.actionName === 'increment' ? 1 : -1))}
           >
-            <Pressable onPress={() => setStep(step - 1)} hitSlop={10} style={({ pressed }) => [styles.aa, pressed && { opacity: 0.6 }]}>
+            <Press onPress={() => setStep(step - 1)} hitSlop={10} style={styles.aa}>
               <Text style={{ color: step === 0 ? c.textMuted : c.text, fontSize: 14, fontWeight: '700' }}>A</Text>
-            </Pressable>
+            </Press>
             {/* «ползунок» из точек: шагов мало, точное перетаскивание не нужно */}
             <View style={styles.track}>
               <View style={[styles.line, { backgroundColor: c.border }]} />
               {FONT_SCALES.map((v, i) => (
-                <Pressable key={v} onPress={() => setStep(i)} hitSlop={8} style={styles.dotHit}>
+                <Press key={v} onPress={() => setStep(i)} hitSlop={8} style={styles.dotHit}>
                   <View
                     style={[
                       i === step ? styles.knob : styles.dot,
                       { backgroundColor: i <= step ? c.accent : c.surface2, borderColor: i === step ? c.surface : c.border },
                     ]}
                   />
-                </Pressable>
+                </Press>
               ))}
             </View>
-            <Pressable
+            <Press
               onPress={() => setStep(step + 1)}
               hitSlop={10}
-              style={({ pressed }) => [styles.aa, pressed && { opacity: 0.6 }]}
+              style={styles.aa}
             >
               <Text style={{ color: step === FONT_SCALES.length - 1 ? c.textMuted : c.text, fontSize: 22, fontWeight: '700' }}>A</Text>
-            </Pressable>
+            </Press>
           </View>
           <Text style={{ color: c.textMuted, textAlign: 'center', marginBottom: 12, fontSize: 13 }}>{Math.round(k * 100)}%</Text>
         </Card>
@@ -157,13 +158,13 @@ export default function Appearance() {
           {tiles.map((t, i) => {
             const on = s.wallpaper === t.id;
             return (
-              <Pressable
+              <Press
                 key={t.id}
                 onPress={() => s.update({ wallpaper: t.id })}
                 accessibilityRole="radio"
                 accessibilityState={{ selected: on }}
                 accessibilityLabel={t.label}
-                style={({ pressed }) => [styles.tileWrap, i % 3 === 2 && { marginRight: 0 }, pressed && { opacity: 0.8 }]}
+                style={[styles.tileWrap, i % 3 === 2 && { marginRight: 0 }]}
               >
                 <View style={[styles.tile, { backgroundColor: c.bg, borderColor: on ? c.accent : c.border, borderWidth: on ? 2 : StyleSheet.hairlineWidth }]}>
                   <WallpaperFill id={t.id} uri={s.wallpaperUri} dark={dark} />
@@ -178,7 +179,7 @@ export default function Appearance() {
                 <Text style={{ color: on ? c.text : c.textMuted, fontSize: 12.5, textAlign: 'center', marginTop: 6 }} numberOfLines={1}>
                   {t.label}
                 </Text>
-              </Pressable>
+              </Press>
             );
           })}
         </View>

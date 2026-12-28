@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Press, RowPress } from '@/components/Press';
 import { ChatAvatar, chatTitle } from '@/components/ChatRow';
 import { Bone, RowsSkeleton, Skeleton } from '@/components/Skeleton';
 import { Button, Card, Empty, ErrorState, Row, ScreenHeader, SectionLabel, Sheet, DIALOG_IN } from '@/components/ui';
@@ -52,9 +53,9 @@ export default function Folders() {
       <ScreenHeader
         title="Папки чатов"
         right={
-          <Pressable onPress={() => setName({ value: '' })} hitSlop={10} accessibilityLabel="Новая папка">
+          <Press onPress={() => setName({ value: '' })} hitSlop={10} accessibilityLabel="Новая папка">
             <Ionicons name="add" size={28} color={c.accent} />
-          </Pressable>
+          </Press>
         }
       />
       {!folders ? (
@@ -179,19 +180,18 @@ function FolderChats({ folder, onClose }: { folder: Folder; onClose: () => void 
   };
 
   const item = (ch: ChatItem, add: boolean) => (
-    <Pressable
+    <RowPress
       key={ch.id}
       onPress={() => toggle(ch, add)}
       disabled={pending.has(ch.id)}
-      unstable_pressDelay={100}
-      style={({ pressed }) => [styles.chat, { borderBottomColor: c.border }, pressed && { opacity: 0.7 }, pending.has(ch.id) && { opacity: 0.4 }]}
+      style={[styles.chat, { borderBottomColor: c.border }, pending.has(ch.id) && { opacity: 0.4 }]}
     >
       <ChatAvatar chat={ch} size={40} />
       <Text style={{ flex: 1, color: c.text, fontWeight: '600' }} numberOfLines={1}>
         {chatTitle(ch)}
       </Text>
       <Ionicons name={add ? 'add-circle-outline' : 'remove-circle-outline'} size={24} color={add ? c.accent : c.danger} />
-    </Pressable>
+    </RowPress>
   );
 
   return (

@@ -1,14 +1,18 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { KeyboardEvents } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Emoji } from '@/components/Emoji';
+import { Press } from '@/components/Press';
 import { Bone, Skeleton } from '@/components/Skeleton';
-import { Empty, ErrorState } from '@/components/ui';
+import { Empty, ErrorState, type IconName } from '@/components/ui';
 import { absUrl } from '@/lib/api';
 import { useCached } from '@/lib/cache';
 import { searchGifs, useStickers, type Gif, type GifPage, type Sticker } from '@/lib/compose';
+import { loadRecentEmoji, recentEmoji, rememberEmoji } from '@/lib/emoji';
+import { EMOJI_GROUPS } from '@/lib/emojiData';
 import { useColors } from '@/lib/theme';
 
 // Панель встаёт на место клавиатуры её же высоты — переключение «клавиатура ↔ панель» не двигает
@@ -20,15 +24,26 @@ KeyboardEvents.addListener('keyboardDidShow', (e) => {
 });
 export const panelHeight = () => lastKb || 300;
 
-// ponytail: плоский список частых эмодзи без «недавних» и категорий — добавить, если попросят
-const EMOJI = (
-  '😀 😃 😄 😁 😆 😅 😂 🤣 🥲 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😝 😜 🤪 🤨 🧐 🤓 😎 🥸 🤩 🥳 😏 ' +
-  '😒 😞 😔 😟 😕 🙁 😣 😖 😫 😩 🥺 😢 😭 😤 😠 😡 🤬 🤯 😳 🥵 🥶 😱 😨 😰 😥 😓 🤗 🤔 🫡 🤭 🫢 🤫 🤥 😶 ' +
-  '😐 😑 😬 🙄 😯 😦 😧 😮 😲 🥱 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 🤡 💩 👻 💀 👽 🤖 🎃 😺 😸 ' +
-  '👍 👎 👌 🤌 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ ✋ 🤚 🖐 🖖 👋 🤝 🙏 👏 🙌 👐 🤲 💪 ✍️ 👀 🧠 ' +
-  '❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 🔥 ✨ ⭐ 🌟 💫 ⚡ 💥 💯 ✅ ❌ ❗ ❓ ⚠️ 🚀 🎉 🎊 🎁 ' +
-  '🏆 🥇 🎯 💡 📌 📎 📝 📅 📞 💻 📱 💰 💸 🛒 🏠 🚗 ✈️ ☕ 🍕 🍔 🍰 🍾 🥂 🍻 🌹 🌸 🌞 🌙 ☔ ❄️ 🐶 🐱 🦊 🐻 🐼'
-).split(' ');
+// Эмодзи — рядами по 8 с заголовками групп: один плоский список, ряд известной высоты —
+// переход к группе мгновенный, без прокрутки через все предыдущие.
+const COLS = 8;
+const CELL = 46;
+const HEAD = 30;
+type EmojiRow = { key: string; title: string } | { key: string; list: string[] };
+const rowsOf = (title: string, list: string[]): EmojiRow[] => [
+  { key: title, title },
+  ...Array.from({ length: Math.ceil(list.length / COLS) }, (_, i) => ({ key: `${title}${i}`, list: list.slice(i * COLS, (i + 1) * COLS) })),
+];
+/** Смещения рядов: заголовок ниже ряда эмодзи. */
+function offsetsOf(rows: EmojiRow[]) {
+  let y = 0;
+  return rows.map((r) => {
+    const at = y;
+    y += 'title' in r ? HEAD : CELL;
+    return at;
+  });
+}
+const GROUP_ROWS = EMOJI_GROUPS.flatMap((g) => rowsOf(g.title, g.list));
 
 type Tab = 'emoji' | 'stickers' | 'gif';
 let lastTab: Tab = 'emoji'; // при следующем открытии — та же вкладка
@@ -59,15 +74,16 @@ export function StickerPanel(p: Props) {
     <View style={[styles.wrap, { height: p.height ?? panelHeight(), backgroundColor: c.surface, borderTopColor: c.border, paddingBottom: insets.bottom }]}>
       <View style={styles.tabs}>
         {tabs.map(([t, label]) => (
-          <Pressable
+          <Press
             key={t}
+            haptic="tick"
             onPress={() => setTab(t)}
             style={[styles.tab, cur === t && { backgroundColor: c.surface2 }]}
             accessibilityRole="tab"
             accessibilityState={{ selected: cur === t }}
           >
             <Text style={{ color: cur === t ? c.text : c.textMuted, fontWeight: '600' }}>{label}</Text>
-          </Pressable>
+          </Press>
         ))}
       </View>
       {cur === 'emoji' ? <EmojiTab onPick={p.onEmoji} /> : cur === 'stickers' ? <StickersTab onPick={p.onSticker} /> : <GifTab onPick={p.onGif} onSearchFocus={p.onSearchFocus} />}
@@ -76,21 +92,79 @@ export function StickerPanel(p: Props) {
 }
 
 function EmojiTab({ onPick }: { onPick: (e: string) => void }) {
+  const c = useColors();
+  const ref = useRef<FlatList<EmojiRow>>(null);
+  // недавние — на момент открытия панели: не прыгают под пальцем, пока выбирают
+  const [recent, setRecent] = useState(recentEmoji);
+  useEffect(() => {
+    loadRecentEmoji().then((r) => r && setRecent(r));
+  }, []);
+  const rows = useMemo(() => (recent.length ? [...rowsOf('Недавние', recent), ...GROUP_ROWS] : GROUP_ROWS), [recent]);
+  const offsets = useMemo(() => offsetsOf(rows), [rows]);
+  const heads = useMemo(() => rows.flatMap((r, i) => ('title' in r ? [{ title: r.title, i }] : [])), [rows]);
+  const [cur, setCur] = useState(heads[0].title);
+  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const y = e.nativeEvent.contentOffset.y + HEAD;
+    const h = heads.findLast((x) => offsets[x.i] <= y) ?? heads[0];
+    if (h.title !== cur) setCur(h.title);
+  };
+  const pick = (e: string) => {
+    rememberEmoji(e);
+    onPick(e);
+  };
   return (
-    <FlatList
-      data={EMOJI}
-      numColumns={8}
-      keyExtractor={(e, i) => `${i}${e}`}
-      keyboardShouldPersistTaps="always"
-      contentContainerStyle={styles.pad}
-      renderItem={({ item }) => (
-        <Pressable onPress={() => onPick(item)} style={({ pressed }) => [styles.emojiCell, { opacity: pressed ? 0.5 : 1 }]} accessibilityLabel={item}>
-          <Text style={styles.emoji}>{item}</Text>
-        </Pressable>
-      )}
-    />
+    <View style={{ flex: 1 }}>
+      <FlatList
+        ref={ref}
+        data={rows}
+        keyExtractor={(r) => r.key}
+        getItemLayout={(_, index) => ({ index, offset: offsets[index], length: 'title' in rows[index] ? HEAD : CELL })}
+        initialNumToRender={7}
+        windowSize={5}
+        onScroll={onScroll}
+        scrollEventThrottle={64}
+        keyboardShouldPersistTaps="always"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingHorizontal: 6 }}
+        renderItem={({ item }) => ('title' in item ? <Text style={[styles.emojiHead, { color: c.textMuted }]}>{item.title}</Text> : <EmojiCells list={item.list} onPick={pick} />)}
+      />
+      <View style={[styles.groups, { borderTopColor: c.border }]}>
+        {heads.map((h) => (
+          <Press
+            key={h.title}
+            haptic="tick"
+            onPress={() => {
+              setCur(h.title);
+              ref.current?.scrollToOffset({ offset: offsets[h.i], animated: false });
+            }}
+            style={[styles.group, h.title === cur && { backgroundColor: c.surface2 }]}
+            accessibilityRole="tab"
+            accessibilityLabel={h.title}
+            accessibilityState={{ selected: h.title === cur }}
+          >
+            <Ionicons name={(EMOJI_GROUPS.find((g) => g.title === h.title)?.icon ?? 'time-outline') as IconName} size={20} color={h.title === cur ? c.accent : c.textMuted} />
+          </Press>
+        ))}
+      </View>
+    </View>
   );
 }
+
+const EmojiCells = memo(function EmojiCells({ list, onPick }: { list: string[]; onPick: (e: string) => void }) {
+  return (
+    <View style={{ flexDirection: 'row', height: CELL }}>
+      {Array.from({ length: COLS }, (_, i) =>
+        list[i] ? (
+          <Press key={i} haptic="tick" scaleTo={1.25} dim={1} onPress={() => onPick(list[i])} style={styles.emojiCell} accessibilityLabel={list[i]}>
+            <Emoji e={list[i]} size={33} />
+          </Press>
+        ) : (
+          <View key={i} style={styles.emojiCell} />
+        ),
+      )}
+    </View>
+  );
+});
 
 function GridSkeleton({ cols }: { cols: number }) {
   return (
@@ -121,13 +195,13 @@ function StickersTab({ onPick }: { onPick: (s: Sticker) => void }) {
           style={{ flexGrow: 0 }}
           contentContainerStyle={{ paddingHorizontal: 8, gap: 4 }}
           renderItem={({ item }) => (
-            <Pressable
+            <Press
               onPress={() => setPackId(item.id)}
               style={[styles.packBtn, item.id === pack.id && { backgroundColor: c.surface2 }]}
               accessibilityLabel={item.title}
             >
               <Image source={{ uri: absUrl(item.stickers[0].url) }} style={styles.packIcon} contentFit="contain" cachePolicy="memory-disk" />
-            </Pressable>
+            </Press>
           )}
         />
       ) : null}
@@ -138,9 +212,9 @@ function StickersTab({ onPick }: { onPick: (s: Sticker) => void }) {
         keyExtractor={(s) => String(s.id)}
         contentContainerStyle={styles.pad}
         renderItem={({ item }) => (
-          <Pressable onPress={() => onPick(item)} style={({ pressed }) => [styles.stickerCell, { opacity: pressed ? 0.6 : 1 }]} accessibilityLabel={`Стикер ${item.emoji}`}>
+          <Press haptic="none" onPress={() => onPick(item)} style={styles.stickerCell} accessibilityLabel={`Стикер ${item.emoji}`}>
             <Image source={{ uri: absUrl(item.url) }} style={{ flex: 1 }} contentFit="contain" cachePolicy="memory-disk" />
-          </Pressable>
+          </Press>
         )}
       />
     </View>
@@ -202,9 +276,9 @@ function GifTab({ onPick, onSearchFocus }: { onPick: (g: Gif) => void; onSearchF
           onEndReachedThreshold={0.6}
           ListFooterComponent={extra.busy ? <ActivityIndicator color={c.accent} style={{ margin: 12 }} /> : null}
           renderItem={({ item }) => (
-            <Pressable onPress={() => onPick(item)} style={({ pressed }) => [styles.gifCell, { opacity: pressed ? 0.6 : 1 }]} accessibilityLabel="GIF">
+            <Press haptic="none" onPress={() => onPick(item)} style={styles.gifCell} accessibilityLabel="GIF">
               <Image source={{ uri: item.preview_url }} style={[styles.fill, { backgroundColor: c.surface2 }]} contentFit="cover" cachePolicy="memory" />
-            </Pressable>
+            </Press>
           )}
         />
       )}
@@ -218,8 +292,10 @@ const styles = StyleSheet.create({
   tab: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 14 },
   pad: { paddingHorizontal: 6, paddingBottom: 8 },
   wrapRow: { flexDirection: 'row', flexWrap: 'wrap' },
-  emojiCell: { width: '12.5%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center' },
-  emoji: { fontSize: 28 },
+  emojiCell: { flex: 1, height: CELL, alignItems: 'center', justifyContent: 'center' },
+  emojiHead: { height: HEAD, paddingLeft: 8, paddingTop: 8, fontSize: 13, fontWeight: '600' },
+  groups: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 6, paddingVertical: 4 },
+  group: { flex: 1, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   packBtn: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   packIcon: { width: 32, height: 32 },
   stickerCell: { width: '25%', aspectRatio: 1, padding: 6 },

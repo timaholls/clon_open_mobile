@@ -9,7 +9,6 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -19,9 +18,11 @@ import {
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Press } from '@/components/Press';
 import type { PickedFile } from '@/components/Composer';
 import { PhotoEditor } from '@/components/PhotoEditor';
 import type { IconName } from '@/components/ui';
+import { fieldFont } from '@/lib/emojiFont';
 import { useColors } from '@/lib/theme';
 
 export type SendPreviewResult = { files: PickedFile[]; caption: string; asAlbum: boolean };
@@ -126,10 +127,10 @@ function Body(p: Props & { files: PickedFile[] }) {
 
   const hasPhoto = items.some(editable);
   const chip = (icon: IconName, label: string, onPress: () => void) => (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.chip, { opacity: pressed ? 0.7 : 1 }]} accessibilityRole="switch">
+    <Press onPress={onPress} style={styles.chip} accessibilityRole="switch">
       <Ionicons name={icon} size={16} color="#fff" />
       <Text style={styles.chipText}>{label}</Text>
-    </Pressable>
+    </Press>
   );
 
   return (
@@ -155,18 +156,18 @@ function Body(p: Props & { files: PickedFile[] }) {
       />
 
       <View style={[styles.top, { paddingTop: insets.top + 8 }]}>
-        <Pressable onPress={p.onClose} hitSlop={10} style={styles.round} accessibilityLabel="Закрыть">
+        <Press onPress={p.onClose} hitSlop={10} style={styles.round} accessibilityLabel="Закрыть">
           <Ionicons name="close" size={24} color="#fff" />
-        </Pressable>
+        </Press>
         <Text style={styles.counter}>{items.length > 1 ? `${Math.min(index, items.length - 1) + 1} из ${items.length}` : ''}</Text>
         {editable(cur) ? (
-          <Pressable onPress={() => setEditing(Math.min(index, items.length - 1))} hitSlop={10} style={styles.round} accessibilityLabel="Обрезать и повернуть">
+          <Press onPress={() => setEditing(Math.min(index, items.length - 1))} hitSlop={10} style={styles.round} accessibilityLabel="Обрезать и повернуть">
             <Ionicons name="crop-outline" size={22} color="#fff" />
-          </Pressable>
+          </Press>
         ) : null}
-        <Pressable onPress={remove} hitSlop={10} style={styles.round} accessibilityLabel="Убрать из отправки">
+        <Press onPress={remove} hitSlop={10} style={styles.round} accessibilityLabel="Убрать из отправки">
           <Ionicons name="trash-outline" size={22} color="#fff" />
-        </Pressable>
+        </Press>
       </View>
 
       <KeyboardAvoidingView behavior="padding" style={styles.bottomWrap} pointerEvents="box-none">
@@ -174,13 +175,13 @@ function Body(p: Props & { files: PickedFile[] }) {
           {items.length > 1 ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.thumbs} keyboardShouldPersistTaps="handled">
               {items.map((f, i) => (
-                <Pressable key={f.uri} onPress={() => go(i)} accessibilityLabel={`Файл ${i + 1}`}>
+                <Press key={f.uri} onPress={() => go(i)} accessibilityLabel={`Файл ${i + 1}`}>
                   <View style={[styles.thumb, { borderColor: i === index ? c.accent : 'transparent' }]}>
                     <Image source={{ uri: f.uri }} style={styles.thumbImg} contentFit="cover" />
                     {/* кадр видео есть не везде (на iOS локальное видео expo-image не рисует) — значок всегда */}
                     {!isImage(f) ? <Ionicons name="videocam" size={16} color="#fff" style={styles.thumbIcon} /> : null}
                   </View>
-                </Pressable>
+                </Press>
               ))}
             </ScrollView>
           ) : null}
@@ -196,16 +197,16 @@ function Body(p: Props & { files: PickedFile[] }) {
               placeholderTextColor="#aaa"
               multiline
               maxLength={8000}
-              style={styles.input}
+              style={[styles.input, fieldFont(caption)]}
             />
-            <Pressable
+            <Press
               onPress={send}
               disabled={busy}
-              style={({ pressed }) => [styles.send, { backgroundColor: c.accentFill, opacity: pressed ? 0.7 : 1 }]}
+              style={[styles.send, { backgroundColor: c.accentFill }]}
               accessibilityLabel="Отправить"
             >
               {busy ? <ActivityIndicator color="#fff" /> : <Ionicons name="send" size={18} color="#fff" />}
-            </Pressable>
+            </Press>
           </View>
         </View>
       </KeyboardAvoidingView>

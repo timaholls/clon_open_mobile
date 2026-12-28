@@ -3,11 +3,15 @@ import { BlurView } from 'expo-blur';
 import { createContext, useEffect, useState, type ReactNode } from 'react';
 import { Keyboard, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedProps, useAnimatedStyle, useSharedValue, withDelay, withSpring, withTiming } from 'react-native-reanimated';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { RowPress } from '@/components/Press';
 import type { IconName } from '@/components/ui';
-import { tap } from '@/lib/hooks';
-import { useColors, useIsDark } from '@/lib/theme';
+import { motion, useColors, useIsDark } from '@/lib/theme';
+
+const AnimatedBlur = Animated.createAnimatedComponent(BlurView);
+/** Сколько длится закрытие; действия из меню ждут чуть дольше (250 мс у вызывающих). */
+const CLOSE_MS = 150;
 
 /** Место для элемента по центру (предпросмотр чата): высота, которую оставляет меню, и ширина
  *  карточки — по ней же выравнивается меню, иначе на планшете оно отрывалось к краю окна. */
@@ -34,18 +38,32 @@ type Props = {
  */
 export function FocusMenu(p: Props) {
   const outer = useSafeAreaInsets();
+  // Закрытие: содержимое сворачивается обратно к элементу, и только потом уходит окно. Экран
+  // очищает своё состояние сразу — поэтому доигрываем с последним содержимым. Окно убирает
+  // таймер, а не колбэк анимации: потерянный колбэк оставил бы невидимое окно поверх экрана.
+  const [last, setLast] = useState(p);
+  const [mounted, setMounted] = useState(p.visible);
+  if (p.visible && last !== p) setLast(p);
+  if (p.visible && !mounted) setMounted(true);
+  const closing = mounted && !p.visible;
+  useEffect(() => {
+    if (!closing) return;
+    const t = setTimeout(() => setMounted(false), CLOSE_MS);
+    return () => clearTimeout(t);
+  }, [closing]);
+  const shown = p.visible ? p : last;
   return (
-    <Modal visible={p.visible} transparent animationType="fade" onRequestClose={p.onClose} statusBarTranslucent>
+    <Modal visible={mounted} transparent animationType="none" onRequestClose={p.onClose} statusBarTranslucent>
       {/* Modal — отдельное окно: свои безопасные отступы (снаружи они приходили нулевыми,
           и реакции залезали под часы) и свой корень жестов */}
       <SafeAreaProvider>
-        <GestureHandlerRootView style={{ flex: 1 }}>{p.visible ? <Body {...p} outer={outer} /> : null}</GestureHandlerRootView>
+        <GestureHandlerRootView style={{ flex: 1 }}>{mounted ? <Body {...shown} closing={closing} outer={outer} /> : null}</GestureHandlerRootView>
       </SafeAreaProvider>
     </Modal>
   );
 }
 
-function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: Props & { outer: { top: number; bottom: number } }) {
+function Body({ onClose, anchor, focused, above, menu, align = 'left', outer, closing }: Props & { outer: { top: number; bottom: number }; closing: boolean }) {
   const dark = useIsDark();
   const inner = useSafeAreaInsets();
   // больший из отступов окна и экрана: какой-то из них в отдельном окне Modal бывает нулевым
@@ -58,9 +76,9 @@ function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: 
   const [menuH, setMenuH] = useState(-1);
   const [focusH, setFocusH] = useState(-1); // только для режима по центру
 
+  // отклик вибрацией даёт тот, кто открыл меню, — в момент удержания, а не когда окно нарисовалось
   useEffect(() => {
     Keyboard.dismiss();
-    tap();
   }, []);
 
   const minTop = insets.top + 8;
@@ -78,11 +96,18 @@ function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: 
   const grow = useSharedValue(0);
   useEffect(() => {
     if (!ready) return;
-    shown.set(withTiming(1, { duration: 160 }));
-    grow.set(withSpring(1, { damping: 15, stiffness: 300, mass: 0.7 }));
-  }, [ready, shown, grow]);
-  const pop = useAnimatedStyle(() => ({ opacity: shown.get(), transform: [{ scale: 0.6 + 0.4 * grow.get() }] }));
-  const lift = useAnimatedStyle(() => ({ transform: [{ scale: 0.97 + 0.03 * grow.get() }] }));
+    if (closing) {
+      shown.set(withTiming(0, { duration: CLOSE_MS - 20 }));
+      grow.set(withTiming(0, { duration: CLOSE_MS - 20 }));
+      return;
+    }
+    shown.set(withTiming(1, { duration: 150 }));
+    grow.set(withSpring(1, motion.pop));
+  }, [ready, closing, shown, grow]);
+  const pop = useAnimatedStyle(() => ({ opacity: shown.get(), transform: [{ scale: 0.5 + 0.5 * grow.get() }] }));
+  const lift = useAnimatedStyle(() => ({ transform: [{ scale: 0.965 + 0.035 * grow.get() }] }));
+  const scrim = useAnimatedStyle(() => ({ opacity: shown.get() }));
+  const blur = useAnimatedProps(() => ({ intensity: (dark ? 40 : 30) * shown.get() }));
 
   // Раскладка: [реакции] [элемент] [меню]. Элемент — ровно в рамке настоящего (anchor), а не
   // по высоте копии: копия могла разойтись по высоте, и меню наезжало на сообщение.
@@ -103,6 +128,9 @@ function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: 
       elTop = Math.max(minTop, (H - total) / 2);
     }
   }
+  // не поместилось снизу — элемент не перескакивает, а едет от своего места (и обратно при закрытии)
+  const from = anchor && ready ? anchor.y - elTop : 0;
+  const travel = useAnimatedStyle(() => ({ transform: [{ translateY: from * (1 - Math.min(1, grow.get())) }] }));
   // элемент по центру: ширина карточки и сколько высоты ей остаётся под меню
   const room = { height: Math.max(160, maxBottom - minTop - gap - Math.max(menuH, 0)), width: Math.min(W - 24, 480) };
   // меню — у края своей стороны (свои сообщения справа); у предпросмотра чата — у правого края
@@ -113,12 +141,12 @@ function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: 
   return (
     // collapsable={false}: иначе на смене opacity 0 → 1 Fabric схлопывает корень и переносит всё
     // содержимое к новому родителю (с этого переноса и начиналась заморозка меню)
-    <View collapsable={false} style={{ flex: 1, opacity: ready ? 1 : 0 }} onLayout={(e) => setSize(e.nativeEvent.layout)}>
+    <View collapsable={false} pointerEvents={closing ? 'none' : 'auto'} style={{ flex: 1, opacity: ready ? 1 : 0 }} onLayout={(e) => setSize(e.nativeEvent.layout)}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Закрыть">
         {/* на Android без BlurTargetView expo-blur не размывает (Modal — отдельное окно), а только
             тонирует: светлая подложка почти не отделяла меню — там вместо размытия гуще затемнение */}
-        {android ? null : <BlurView intensity={dark ? 40 : 30} tint={dark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />}
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? `rgba(0,0,0,${android ? 0.6 : 0.35})` : `rgba(0,0,0,${android ? 0.35 : 0.12})` }]} />
+        {android ? null : <AnimatedBlur animatedProps={blur} tint={dark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />}
+        <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? `rgba(0,0,0,${android ? 0.6 : 0.35})` : `rgba(0,0,0,${android ? 0.4 : 0.12})` }, scrim]} />
       </Pressable>
 
       {above ? (
@@ -129,20 +157,30 @@ function Body({ onClose, anchor, focused, above, menu, align = 'left', outer }: 
         </View>
       ) : null}
 
-      <View
-        style={[styles.abs, { top: elTop }, anchor ? { left: anchor.x, width: anchor.width, height: elH, overflow: 'hidden' } : { left: 0, right: 0 }]}
+      <Animated.View
+        style={[styles.abs, { top: elTop }, anchor ? { left: anchor.x, width: anchor.width, height: elH, overflow: 'hidden' } : { left: 0, right: 0 }, travel]}
         onLayout={anchor ? undefined : (e) => setFocusH(e.nativeEvent.layout.height)}
       >
         <Animated.View style={lift}>
           <FocusRoom.Provider value={room}>{focused}</FocusRoom.Provider>
         </Animated.View>
-      </View>
+      </Animated.View>
 
       <View onLayout={(e) => setMenuH(e.nativeEvent.layout.height)} style={[styles.abs, side, { top: elTop + elH + gap }]}>
         <Animated.View style={[pop, { transformOrigin: `top ${edge}` }]}>{menu}</Animated.View>
       </View>
     </View>
   );
+}
+
+/** Элемент ряда (реакция) «выпрыгивает» следом за соседом. Не entering — см. про Fabric выше. */
+export function PopIn({ index, children }: { index: number; children: ReactNode }) {
+  const s = useSharedValue(0);
+  useEffect(() => {
+    s.set(withDelay(40 + index * 22, withSpring(1, motion.release)));
+  }, [index, s]);
+  const style = useAnimatedStyle(() => ({ opacity: Math.min(1, s.get() * 2), transform: [{ scale: 0.3 + 0.7 * s.get() }] }));
+  return <Animated.View style={style}>{children}</Animated.View>;
 }
 
 /** Карточка меню (стекло) и её строки. */
@@ -158,13 +196,13 @@ export function MenuItem({ icon, label, onPress, danger, right }: { icon: IconNa
   const c = useColors();
   const color = danger ? c.danger : c.text;
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.item, pressed && { backgroundColor: c.surface2 }]} accessibilityRole="button">
+    <RowPress onPress={onPress} style={styles.item} accessibilityRole="button">
       <Ionicons name={icon} size={22} color={color} />
       <Text style={{ color, fontSize: 17, flex: 1 }} numberOfLines={2}>
         {label}
       </Text>
       {right}
-    </Pressable>
+    </RowPress>
   );
 }
 

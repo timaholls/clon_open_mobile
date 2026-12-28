@@ -9,7 +9,9 @@ export type Lk = typeof LK;
 /** Что показывать в плитке: участник + его опубликованное видео (TrackReference у LiveKit). */
 export type TrackRef = { participant: LK.Participant; publication: LK.TrackPublication; source: LK.Track.Source };
 
-export const lk: Lk | null = typeof RTCPeerConnection !== 'undefined' && LK.isBrowserSupported() ? LK : null;
+export const lkReady = typeof RTCPeerConnection !== 'undefined' && LK.isBrowserSupported();
+export const getLk = (): Lk => LK;
+export const warmLk = () => {}; // в браузере библиотека уже загружена
 export const lkUnavailable = 'Этот браузер не поддерживает звонки.';
 
 // звук собеседников браузеру нужен в <audio>; телефон играет его сам

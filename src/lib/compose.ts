@@ -54,17 +54,6 @@ export function albumRun(list: Message[], i: number): number {
   return n;
 }
 
-const EMOJI_CLUSTER =
-  /\p{Regional_Indicator}{2}|[0-9#*]️?⃣|\p{Extended_Pictographic}[️\p{Emoji_Modifier}]?(?:‍\p{Extended_Pictographic}[️\p{Emoji_Modifier}]?)*/gu;
-
-/** Сообщение только из 1–3 эмодзи (как в Telegram — крупно и без пузыря): их число, иначе 0. */
-export function emojiOnly(text: string): number {
-  const t = text.replace(/\s+/g, '');
-  if (!t || t.length > 40) return 0;
-  const m = t.match(EMOJI_CLUSTER);
-  return m && m.length <= 3 && m.join('') === t ? m.length : 0;
-}
-
 /**
  * Сетка альбома как в Telegram: ряды по 3 (первые — по 2, чтобы не оставался один), у трёх — 1 + 2.
  * Ряд заполняет ширину, высота подбирается по пропорциям фото (cover срезает только крайности).

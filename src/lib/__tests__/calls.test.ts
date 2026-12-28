@@ -16,7 +16,9 @@ jest.mock('../ws', () => ({
   },
 }));
 jest.mock('../lk', () => ({
-  lk: {},
+  lkReady: true,
+  getLk: () => ({}),
+  warmLk: jest.fn(),
   lkUnavailable: '',
   playRemoteAudio: jest.fn(),
   audioSession: { start: jest.fn(), stop: jest.fn(), setSpeaker: jest.fn() },

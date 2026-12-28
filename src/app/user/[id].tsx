@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Press } from '@/components/Press';
 import { AttachmentsTabs } from '@/components/AttachmentsTabs';
 import { ChatQuickActions } from '@/components/ChatQuickActions';
 import { Gallery } from '@/components/media';
@@ -61,9 +62,9 @@ export default function UserProfile() {
                   <Avatar size={120} icon="bookmark" />
                 ) : (
                   // фото — на весь экран по тапу; без фото (буква) нажимать нечего
-                  <Pressable disabled={!p.avatar_url} onPress={() => setPhoto(true)} accessibilityLabel="Фото профиля" accessibilityRole="imagebutton">
+                  <Press disabled={!p.avatar_url} onPress={() => setPhoto(true)} accessibilityLabel="Фото профиля" accessibilityRole="imagebutton">
                     <Avatar size={120} url={p.avatar_url} letter={p.avatar_letter} seed={p.id} />
-                  </Pressable>
+                  </Press>
                 )}
                 </Animated.View>
                 <Text style={[styles.name, { color: c.text }]} numberOfLines={2}>
@@ -113,14 +114,14 @@ export default function UserProfile() {
       <Gallery items={p?.avatar_url ? [{ id: p.id, uri: absUrl(p.avatar_url) }] : []} index={photo && p?.avatar_url ? 0 : null} onClose={() => setPhoto(false)} />
       {/* абсолютное положение отступ SafeAreaView не учитывает — сверху сами отступаем на строку состояния */}
       <View style={[styles.backWrap, { top: insets.top }]} pointerEvents="box-none">
-        <Pressable
+        <Press
           onPress={() => navigation.goBack()}
           hitSlop={8}
           accessibilityLabel="Назад"
-          style={({ pressed }) => [styles.back, { backgroundColor: c.surface, borderColor: c.border, opacity: pressed ? 0.7 : 1 }]}
+          style={[styles.back, { backgroundColor: c.surface, borderColor: c.border }]}
         >
           <Ionicons name="chevron-back" size={24} color={c.text} />
-        </Pressable>
+        </Press>
       </View>
     </SafeAreaView>
   );

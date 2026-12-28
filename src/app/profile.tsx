@@ -1,7 +1,8 @@
 import * as ImagePicker from 'expo-image-picker';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Press } from '@/components/Press';
 import { Bone, Skeleton } from '@/components/Skeleton';
 import { Avatar, Card, ErrorState, Row, ScreenHeader, SectionLabel } from '@/components/ui';
 import { api, formFile } from '@/lib/api';
@@ -57,10 +58,10 @@ export default function MyProfile() {
       {user ? (
         <ScrollView contentContainerStyle={{ padding: 16 }}>
           <View style={{ alignItems: 'center' }}>
-            <Pressable onPress={pick} accessibilityLabel="Сменить фото">
+            <Press onPress={pick} accessibilityLabel="Сменить фото">
               <Avatar size={110} url={user.avatar_url} letter={p?.avatar_letter ?? (user.full_name || user.username)[0]} seed={user.id} />
               {busy ? <ActivityIndicator color="#fff" style={{ position: 'absolute', top: 45, left: 45 }} /> : null}
-            </Pressable>
+            </Press>
             <Text style={{ color: c.text, fontSize: 24, fontWeight: '800', marginTop: 14 }}>{user.full_name || user.username}</Text>
             <Text style={{ color: c.textMuted, marginTop: 4 }}>{user.email}</Text>
           </View>

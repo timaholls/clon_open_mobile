@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, type ErrorBoundaryProps } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Press } from '@/components/Press';
 import { reportError } from '@/lib/monitoring';
 import { useColors } from '@/lib/theme';
 
@@ -21,20 +22,20 @@ export function ScreenError({ error, retry }: ErrorBoundaryProps) {
       </View>
       <Text style={[styles.title, { color: c.text }]}>Что-то пошло не так</Text>
       <Text style={[styles.text, { color: c.textMuted }]}>Экран не открылся. Попробуйте ещё раз — мы уже знаем об ошибке.</Text>
-      <Pressable
+      <Press
         disabled={busy}
         onPress={() => {
           setBusy(true);
           retry().finally(() => setBusy(false));
         }}
-        style={({ pressed }) => [styles.btn, { backgroundColor: c.accentFill, opacity: pressed || busy ? 0.7 : 1 }]}
+        style={[styles.btn, { backgroundColor: c.accentFill, opacity: busy ? 0.7 : 1 }]}
       >
         <Text style={styles.btnText}>Повторить</Text>
-      </Pressable>
+      </Press>
       {router.canGoBack() ? (
-        <Pressable onPress={() => router.back()} hitSlop={8} style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1, marginTop: 14 })}>
+        <Press onPress={() => router.back()} hitSlop={8} style={{ marginTop: 14 }}>
           <Text style={{ color: c.accent, fontSize: 16, fontWeight: '600' }}>Назад</Text>
-        </Pressable>
+        </Press>
       ) : null}
     </View>
   );

@@ -1,4 +1,5 @@
-import { albumLayout, albumRun, emojiOnly } from '../compose';
+import { albumLayout, albumRun } from '../compose';
+import { onlyEmoji } from '../emoji';
 import type { Message } from '../types';
 
 jest.mock('../api', () => ({ api: jest.fn() }));
@@ -29,7 +30,7 @@ describe('крупные эмодзи', () => {
     ['привет 👍', 0],
     ['1', 0],
     ['', 0],
-  ])('%s → %i', (s, n) => expect(emojiOnly(s)).toBe(n));
+  ])('%s → %i', (s, n) => expect(onlyEmoji(s)).toHaveLength(n));
 });
 
 describe('сетка альбома', () => {

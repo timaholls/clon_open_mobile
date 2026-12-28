@@ -3,10 +3,11 @@ import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-aud
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, usePathname } from 'expo-router';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import { Modal, Platform, StyleSheet, Text, Vibration, View } from 'react-native';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FullWindowOverlay } from 'react-native-screens';
+import { Press } from '@/components/Press';
 import { Avatar, type IconName } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
 import { acceptCall, callFace, callsAvailable, declineCall, startCallService, stopCallService, useCall, type CallState } from '@/lib/calls';
@@ -107,17 +108,17 @@ function ReturnPill({ call }: { call: CallState }) {
   const clock = useCallClock(call.startedAt);
   return (
     <View pointerEvents="box-none" style={[styles.pillWrap, { top: insets.top + 6 }]}>
-      <Pressable
+      <Press
         onPress={() => router.navigate('/call')}
         accessibilityRole="button"
         accessibilityLabel="Вернуться к звонку"
-        style={({ pressed }) => [styles.pill, { opacity: pressed ? 0.8 : 1 }]}
+        style={styles.pill}
       >
         <Ionicons name={call.camera ? 'videocam' : 'call'} size={14} color="#fff" />
         <Text style={styles.pillText} numberOfLines={1}>
           {callFace(call).name} · {callStatus(call, clock)}
         </Text>
-      </Pressable>
+      </Press>
     </View>
   );
 }
@@ -227,21 +228,20 @@ export function RoundButton({
 }) {
   return (
     <View style={styles.btnCol}>
-      <Pressable
+      <Press
         onPress={onPress}
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={active === undefined ? undefined : { selected: active }}
         hitSlop={6}
-        style={({ pressed }) => ({
+        style={{
           width: size,
           height: size,
           borderRadius: size / 2,
           alignItems: 'center',
           justifyContent: 'center',
           backgroundColor: bg ?? (active ? '#fff' : 'rgba(255,255,255,0.16)'),
-          opacity: pressed ? 0.75 : 1,
-        })}
+        }}
       >
         <Ionicons
           name={icon}
@@ -249,7 +249,7 @@ export function RoundButton({
           color={!bg && active ? CALL_BG : '#fff'}
           style={rotate ? { transform: [{ rotate: '135deg' }] } : undefined}
         />
-      </Pressable>
+      </Press>
       <Text style={styles.btnLabel} numberOfLines={1}>
         {label}
       </Text>

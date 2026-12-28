@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useNavigation } from 'expo-router';
 import { useRef, useState, type Ref } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Press } from '@/components/Press';
 import { FocusMenu, MenuCard, MenuDivider, MenuItem, type Anchor } from '@/components/FocusMenu';
 import type { IconName } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -40,15 +41,15 @@ export function ActionTiles({ tiles, moreRef }: { tiles: Tile[]; moreRef?: Ref<V
   return (
     <View style={styles.row}>
       {tiles.map((t) => (
-        <Pressable
+        <Press
           key={t.key}
           ref={t.key === 'more' ? moreRef : undefined}
           onPress={t.onPress}
           accessibilityLabel={t.label}
-          style={({ pressed }) => [styles.tile, { backgroundColor: c.surface, opacity: pressed ? 0.7 : 1 }]}
+          style={[styles.tile, { backgroundColor: c.surface }]}
         >
           <TileFace t={t} />
-        </Pressable>
+        </Press>
       ))}
     </View>
   );

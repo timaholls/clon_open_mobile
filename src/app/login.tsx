@@ -1,12 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { FadeIn, FadeInDown, interpolateColor, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, ScalePress, Segmented, type IconName } from '@/components/ui';
+import { Press } from '@/components/Press';
+import { Button, Segmented, type IconName } from '@/components/ui';
 import { LoginError, fetchCaptcha, useAuth, type CaptchaChallenge } from '@/lib/auth';
 import { SERVERS, useSettings } from '@/lib/settings';
 import { useColors } from '@/lib/theme';
@@ -119,9 +120,9 @@ export default function Login() {
               value={password}
               onChangeText={setPassword}
               right={
-                <Pressable onPress={() => setShowPass((v) => !v)} hitSlop={10} accessibilityLabel={showPass ? 'Скрыть пароль' : 'Показать пароль'}>
+                <Press onPress={() => setShowPass((v) => !v)} hitSlop={10} accessibilityLabel={showPass ? 'Скрыть пароль' : 'Показать пароль'}>
                   <Ionicons name={showPass ? 'eye-off-outline' : 'eye-outline'} size={20} color={c.textMuted} />
-                </Pressable>
+                </Press>
               }
             />
 
@@ -130,19 +131,19 @@ export default function Login() {
               <View style={styles.captchaHead}>
                 <Ionicons name="shield-checkmark" size={18} color={c.accent} />
                 <Text style={{ flex: 1, color: c.text, fontSize: 15, fontWeight: '600' }}>Код с картинки</Text>
-                <ScalePress onPress={newCaptcha} scaleTo={0.88} style={[styles.refreshBtn, { backgroundColor: c.surface2 }]} accessibilityRole="button" accessibilityLabel="Другая картинка">
+                <Press onPress={newCaptcha} scaleTo={0.88} style={[styles.refreshBtn, { backgroundColor: c.surface2 }]} accessibilityRole="button" accessibilityLabel="Другая картинка">
                   <Animated.View style={spinStyle}>
                     <Ionicons name="refresh" size={18} color={c.accent} />
                   </Animated.View>
-                </ScalePress>
+                </Press>
               </View>
-              <Pressable onPress={newCaptcha} style={styles.captchaBox} accessibilityLabel="Картинка с кодом, нажмите — другая">
+              <Press onPress={newCaptcha} style={styles.captchaBox} accessibilityLabel="Картинка с кодом, нажмите — другая">
                 {captcha ? (
                   <Image source={{ uri: `data:image/png;base64,${captcha.captcha_image}` }} style={{ flex: 1 }} contentFit="contain" transition={200} />
                 ) : (
                   <ActivityIndicator color={c.accent} style={{ flex: 1 }} />
                 )}
-              </Pressable>
+              </Press>
               <Field
                 inCard
                 icon="keypad-outline"

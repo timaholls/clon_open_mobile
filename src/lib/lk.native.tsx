@@ -1,19 +1,31 @@
+import { isRunningInExpoGo } from 'expo';
 import { setAudioModeAsync } from 'expo-audio';
-// import, а не require: Metro по require отдал бы UMD-сборку, а @livekit/react-native берёт ESM —
-// две копии, и его instanceof RemoteVideoTrack не узнал бы наши треки. Без WebRTC импорт безопасен.
-import * as LK from 'livekit-client';
-import { NativeModules, Platform, StyleSheet, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, type ViewStyle } from 'react-native';
 import type { Lk, TrackRef } from './lk';
 
-// В Expo Go нативных модулей WebRTC и LiveKit нет, а импорт @livekit/react-native там падает
-// (NativeEventEmitter без модуля) — подключаем, только если они собраны в приложение.
-// registerGlobals ставит WebRTC и полифилы в глобальную область — до первого звонка, поэтому здесь,
-// при загрузке модуля.
-const built = !!(NativeModules.WebRTCModule && NativeModules.LivekitReactNativeModule);
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const rn: typeof import('@livekit/react-native') | null = built ? require('@livekit/react-native') : null;
-rn?.registerGlobals();
-export const lk: Lk | null = rn ? LK : null;
+/**
+ * Есть ли звонки в этой сборке: в Expo Go нативных модулей WebRTC и LiveKit нет, и импорт библиотеки там
+ * падает. Не через NativeModules.WebRTCModule: само обращение к нему создаёт WebRTC — на старте это лишнее.
+ */
+export const lkReady = !isRunningInExpoGo();
+
+let core: typeof import('./lkCore') | null = null;
+function load() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  core ??= require('./lkCore') as typeof import('./lkCore');
+  return core;
+}
+/** Библиотека звонков; первый вызов её загружает. Только если lkReady. */
+export const getLk = (): Lk => load().LK;
+/** Загрузить заранее, чтобы первый звонок не ждал. */
+export function warmLk() {
+  if (!lkReady) return;
+  try {
+    load();
+  } catch (e: any) {
+    console.warn('[calls]', e?.message); // звонок покажет ошибку сам
+  }
+}
 export const lkUnavailable = 'Звонки работают в установленной версии приложения, в Expo Go их нет.';
 
 /** Звук собеседников WebRTC на телефоне играет сам. */
@@ -27,7 +39,7 @@ export const audioSession = {
   /** system — звонок ведёт система (syscall): на iOS звуком управляет CallKit целиком, на Android
    *  фокус держит Telecom, LiveKit только выбирает устройство. */
   async start(speaker: boolean, system = false) {
-    if (!rn) return;
+    const { rn } = load();
     if (Platform.OS === 'ios') {
       if (system) return;
       rn.setupIOSAudioManagement(speaker);
@@ -41,19 +53,18 @@ export const audioSession = {
     await rn.AudioSession.startAudioSession();
   },
   stop() {
-    if (!rn) return;
-    rn.AudioSession.stopAudioSession().catch(() => {});
+    core?.rn.AudioSession.stopAudioSession().catch(() => {});
     // как после записи голосового (Composer): обычный режим, голосовые — в динамик
     setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false }).catch(() => {});
   },
   // ponytail: на Android «выкл» — всегда трубка, даже при Bluetooth; выбор устройства — если попросят
   setSpeaker(on: boolean) {
-    rn?.AudioSession.selectAudioOutput(Platform.OS === 'ios' ? (on ? 'force_speaker' : 'default') : on ? 'speaker' : 'earpiece').catch(() => {});
+    core?.rn.AudioSession.selectAudioOutput(Platform.OS === 'ios' ? (on ? 'force_speaker' : 'default') : on ? 'speaker' : 'earpiece').catch(() => {});
   },
 };
 
 export function VideoView({ trackRef, mirror, zOrder, style }: { trackRef: TrackRef; mirror?: boolean; zOrder?: number; style?: ViewStyle }) {
-  if (!rn) return null;
+  if (!core) return null; // плитки с видео бывают только в комнате — библиотека уже загружена
   // VideoTrack раскрывает style объектом — массив стилей ему не передать
-  return <rn.VideoTrack trackRef={trackRef} mirror={mirror} zOrder={zOrder} objectFit="cover" style={StyleSheet.flatten(style)} />;
+  return <core.rn.VideoTrack trackRef={trackRef} mirror={mirror} zOrder={zOrder} objectFit="cover" style={StyleSheet.flatten(style)} />;
 }

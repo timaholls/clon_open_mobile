@@ -24,6 +24,7 @@ const dark = {
   glass: 'rgba(21, 30, 25, 0.55)',
   glassEdge: 'rgba(255, 255, 255, 0.09)',
   glassStrong: 'rgba(21, 30, 25, 0.9)',
+  press: 'rgba(255, 255, 255, 0.07)', // подсветка строки под пальцем (волна на Android)
 };
 
 const light: typeof dark = {
@@ -46,6 +47,7 @@ const light: typeof dark = {
   glass: 'rgba(255, 255, 255, 0.62)',
   glassEdge: 'rgba(0, 0, 0, 0.07)',
   glassStrong: 'rgba(255, 255, 255, 0.92)',
+  press: 'rgba(15, 42, 28, 0.08)',
 };
 
 export type Colors = typeof dark;
@@ -78,8 +80,12 @@ export const shadow = {
   raised: '0 4px 14px rgba(0, 0, 0, 0.10)',
   floating: '0 10px 30px rgba(0, 0, 0, 0.22)',
 } as const;
-/** Пружины: press — отклик пальцу, glide — переезд индикаторов. */
+/** Пружины: press — сжатие под пальцем, release — возврат с лёгким перелётом, glide — переезд
+ *  индикаторов, pop — появление меню и значков, sheet — крупные панели без перелёта. */
 export const motion = {
-  press: { damping: 18, stiffness: 420, mass: 0.6 },
+  press: { damping: 22, stiffness: 520, mass: 0.6 },
+  release: { damping: 13, stiffness: 340, mass: 0.6 },
+  pop: { damping: 15, stiffness: 300, mass: 0.7 },
+  sheet: { damping: 28, stiffness: 300, mass: 0.9 },
   glide: { damping: 22, stiffness: 260, mass: 0.9 },
 } as const;

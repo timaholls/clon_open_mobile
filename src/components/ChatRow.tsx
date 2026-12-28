@@ -1,13 +1,19 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { memo, useRef } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { memo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
-import Animated, { Extrapolation, interpolate, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import Animated, { Extrapolation, interpolate, LayoutAnimationConfig, useAnimatedStyle, useSharedValue, withDelay, withSpring, withTiming, ZoomIn, type SharedValue } from 'react-native-reanimated';
+import { EmojiText } from '@/components/Emoji';
+import { Press, RowPress } from '@/components/Press';
+import { Typing } from '@/components/TypingDots';
 import { Avatar, type IconName } from '@/components/ui';
 import { plural, shortWhen } from '@/lib/format';
-import { tap } from '@/lib/hooks';
-import { useColors } from '@/lib/theme';
+import { press, tap } from '@/lib/haptics';
+import { motion, useColors } from '@/lib/theme';
 import type { ChatItem } from '@/lib/types';
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+const BADGE_IN = ZoomIn.springify().damping(12).stiffness(300);
 
 // Открытой свайпом может быть одна строка (как в Telegram): начали тянуть другую — прежняя
 // возвращается на место. Общая на «Чаты» и «Архив»: экран один на виду.
@@ -67,7 +73,7 @@ function SwipeBtn({
     return { opacity: p, transform: [{ scale: 0.5 + p * 0.5 }] };
   });
   return (
-    <Pressable onPress={onPress} style={styles.swipeBtn} accessibilityLabel={label}>
+    <Press haptic="none" onPress={onPress} style={styles.swipeBtn} accessibilityLabel={label}>
       <Animated.View style={[{ alignItems: 'center' }, grow]}>
         <View style={[styles.swipeCircle, { backgroundColor: color }]}>
           {mci ? <MaterialCommunityIcons name={mci} size={24} color="#fff" /> : <Ionicons name={icon!} size={22} color="#fff" />}
@@ -76,7 +82,7 @@ function SwipeBtn({
           {label}
         </Text>
       </Animated.View>
-    </Pressable>
+    </Press>
   );
 }
 
@@ -98,8 +104,14 @@ export const ChatRow = memo(function ChatRow({
 }) {
   const c = useColors();
   const swipe = useRef<SwipeableMethods>(null);
+  // Кнопки под строкой — с первого свайпа: пять-шесть анимированных кнопок на каждую строку делали список
+  // в разы тяжелее, а тянут единицы. Место под них есть сразу: по нему свайп знает, докуда ехать.
+  const [armed, setArmed] = useState(false);
   const m = chat.last_message;
   const unread = chat.unread_count > 0;
+  // удерживаем — строка чуть «вжимается» под пальцем ещё до меню
+  const held = useSharedValue(0);
+  const squeeze = useAnimatedStyle(() => ({ transform: [{ scale: 1 - 0.03 * held.get() }] }));
   const act = (a: RowAction, close: () => void) => () => {
     close();
     onAction?.(chat, a);
@@ -109,6 +121,7 @@ export const ChatRow = memo(function ChatRow({
       ref={swipe}
       enabled={!!onAction}
       onSwipeableOpenStartDrag={() => {
+        setArmed(true);
         if (openRow && openRow !== swipe.current) openRow.close();
         openRow = swipe.current;
       }}
@@ -121,39 +134,52 @@ export const ChatRow = memo(function ChatRow({
       leftThreshold={50}
       rightThreshold={50}
       renderLeftActions={(p, _t, sw) => (
-        <View style={styles.swipeRow}>
-          {/* ближняя к строке кнопка — последняя в ряду слева */}
-          {unread ? <SwipeBtn icon="chatbubble" label="Прочитать" color="#6b7280" onPress={act('read', sw.close)} progress={p} order={2} /> : null}
-          <SwipeBtn icon="arrow-undo" label="Ответить" color="#0e7490" onPress={act('reply', sw.close)} progress={p} order={1} />
-          <SwipeBtn mci={chat.is_pinned ? 'pin-off' : 'pin'} label={chat.is_pinned ? 'Открепить' : 'Закрепить'} color={c.accentFill} onPress={act('pin', sw.close)} progress={p} order={0} />
+        <View style={[styles.swipeRow, { width: swipeWidth(unread ? 3 : 2) }]}>
+          {!armed ? null : (
+            <>
+              {/* ближняя к строке кнопка — последняя в ряду слева */}
+              {unread ? <SwipeBtn icon="chatbubble" label="Прочитать" color="#6b7280" onPress={act('read', sw.close)} progress={p} order={2} /> : null}
+              <SwipeBtn icon="arrow-undo" label="Ответить" color="#0e7490" onPress={act('reply', sw.close)} progress={p} order={1} />
+              <SwipeBtn mci={chat.is_pinned ? 'pin-off' : 'pin'} label={chat.is_pinned ? 'Открепить' : 'Закрепить'} color={c.accentFill} onPress={act('pin', sw.close)} progress={p} order={0} />
+            </>
+          )}
         </View>
       )}
       renderRightActions={(p, _t, sw) => (
-        <View style={styles.swipeRow}>
-          <SwipeBtn
-            icon={chat.is_muted ? 'volume-high' : 'volume-mute'}
-            label={chat.is_muted ? 'Вкл. звук' : 'Без звука'}
-            color="#b45309"
-            onPress={act('mute', sw.close)}
-            progress={p}
-            order={0}
-          />
-          <SwipeBtn icon="archive" label={(archived ?? chat.is_archived) ? 'Из архива' : 'В архив'} color="#4b5563" onPress={act('archive', sw.close)} progress={p} order={1} />
-          <SwipeBtn icon="trash" label="Удалить" color="#b91c1c" onPress={act('delete', sw.close)} progress={p} order={2} />
+        <View style={[styles.swipeRow, { width: swipeWidth(3) }]}>
+          {!armed ? null : (
+            <>
+              <SwipeBtn
+                icon={chat.is_muted ? 'volume-high' : 'volume-mute'}
+                label={chat.is_muted ? 'Вкл. звук' : 'Без звука'}
+                color="#b45309"
+                onPress={act('mute', sw.close)}
+                progress={p}
+                order={0}
+              />
+              <SwipeBtn icon="archive" label={(archived ?? chat.is_archived) ? 'Из архива' : 'В архив'} color="#4b5563" onPress={act('archive', sw.close)} progress={p} order={1} />
+              <SwipeBtn icon="trash" label="Удалить" color="#b91c1c" onPress={act('delete', sw.close)} progress={p} order={2} />
+            </>
+          )}
         </View>
       )}
     >
-    <Pressable
-      onPress={() => onOpen(chat)}
+    <AnimatedPressable
+      onPress={() => {
+        press();
+        onOpen(chat);
+      }}
       onLongPress={() => {
         tap();
         onMenu(chat);
       }}
-      // подсветка не вспыхивает при прокрутке; удержание по-прежнему 300 мс (100 + 200)
-      unstable_pressDelay={100}
-      delayLongPress={200}
-      android_ripple={{ color: c.surface2 }}
-      style={({ pressed }) => [chatRowStyle, { backgroundColor: pressed && Platform.OS === 'ios' ? c.surface2 : c.bg }]}
+      onPressIn={() => held.set(withDelay(90, withTiming(1, { duration: 240 })))}
+      onPressOut={() => held.set(withSpring(0, motion.release))}
+      // короткая задержка: подсветка не вспыхивает при прокрутке; удержание — 300 мс (60 + 240)
+      unstable_pressDelay={60}
+      delayLongPress={240}
+      android_ripple={{ color: c.press }}
+      style={[chatRowStyle, { backgroundColor: c.bg }, squeeze]}
     >
       <ChatAvatar chat={chat} />
       <View style={{ flex: 1, minWidth: 0 }}>
@@ -172,42 +198,60 @@ export const ChatRow = memo(function ChatRow({
             <Ionicons name={m.own_is_read ? 'checkmark-done' : 'checkmark'} size={15} color={m.own_is_read ? c.accent : c.textMuted} />
           ) : null}
           {chat.typing ? (
-            <Text style={{ flex: 1, color: c.accent, fontSize: 14 }} numberOfLines={1}>
-              {chat.is_group ? `${chat.typing} печатает…` : 'печатает…'}
-            </Text>
+            <Typing who={chat.is_group ? chat.typing : undefined} color={c.accent} fontSize={15} />
           ) : (
-            <Text style={{ flex: 1, color: c.textMuted, fontSize: 15 }} numberOfLines={1}>
-              {m ? `${m.is_own && chat.is_group ? 'Вы: ' : ''}${m.content || 'Вложение'}` : 'Нет сообщений'}
-            </Text>
+            <EmojiText
+              style={{ flex: 1, color: c.textMuted, fontSize: 15 }}
+              numberOfLines={1}
+              text={m ? `${m.is_own && chat.is_group ? 'Вы: ' : ''}${(m.content || 'Вложение').slice(0, 120)}` : 'Нет сообщений'}
+            />
           )}
+          {/* счётчик «выпрыгивает», когда меняется на глазах; у строк, доехавших прокруткой, — нет */}
+          <LayoutAnimationConfig skipEntering>
           {unread ? (
-            <View style={[styles.badge, { backgroundColor: chat.is_muted ? c.textMuted : c.accentFill }]}>
+            <Animated.View key={chat.unread_count} entering={BADGE_IN} style={[styles.badge, { backgroundColor: chat.is_muted ? c.textMuted : c.accentFill }]}>
               <Text style={styles.badgeText}>{chat.unread_count > 99 ? '99+' : chat.unread_count}</Text>
-            </View>
+            </Animated.View>
           ) : chat.is_pinned ? (
             // закреп — справа во второй строке, как в Telegram; непрочитанные его вытесняют
             <MaterialCommunityIcons name="pin" size={16} color={c.textMuted} style={styles.pin} accessibilityLabel="Закреплён" />
           ) : null}
+          </LayoutAnimationConfig>
         </View>
       </View>
       <Separator />
-    </Pressable>
+    </AnimatedPressable>
     </ReanimatedSwipeable>
   );
 });
+
+/** Строка «Чаты подразделения» над списком: сколько обращений и сколько сообщений ждёт ответа. */
+export function LinesRow({ threads, waiting, onPress }: { threads: number; waiting: number; onPress: () => void }) {
+  const c = useColors();
+  return (
+    <RowPress onPress={onPress} accessibilityRole="button" accessibilityLabel="Чаты подразделения" style={[chatRowStyle, { backgroundColor: c.bg }]}>
+      <Avatar icon="storefront" size={52} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={[styles.name, { color: c.text }]}>Чаты подразделения</Text>
+        <Text style={{ color: c.textMuted, fontSize: 14, marginTop: 4 }} numberOfLines={1}>
+          {threads ? plural(threads, 'обращение', 'обращения', 'обращений') : 'Обращений пока нет'}
+        </Text>
+      </View>
+      {waiting ? (
+        <View style={[styles.badge, { backgroundColor: c.accentFill }]}>
+          <Text style={styles.badgeText}>{waiting > 99 ? '99+' : waiting}</Text>
+        </View>
+      ) : null}
+      <Separator />
+    </RowPress>
+  );
+}
 
 /** Строка «Архив» над списком чатов, как в Telegram: сколько чатов и сколько из них с непрочитанными. */
 export function ArchiveRow({ count, unread, onPress }: { count: number; unread: number; onPress: () => void }) {
   const c = useColors();
   return (
-    <Pressable
-      onPress={onPress}
-      unstable_pressDelay={100}
-      android_ripple={{ color: c.surface2 }}
-      accessibilityRole="button"
-      accessibilityLabel="Архив"
-      style={({ pressed }) => [chatRowStyle, { backgroundColor: pressed && Platform.OS === 'ios' ? c.surface2 : c.bg }]}
-    >
+    <RowPress onPress={onPress} accessibilityRole="button" accessibilityLabel="Архив" style={[chatRowStyle, { backgroundColor: c.bg }]}>
       <Avatar icon="archive" size={52} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={[styles.name, { color: c.text }]}>Архив</Text>
@@ -222,7 +266,7 @@ export function ArchiveRow({ count, unread, onPress }: { count: number; unread: 
         </View>
       ) : null}
       <Separator />
-    </Pressable>
+    </RowPress>
   );
 }
 
@@ -237,9 +281,12 @@ export const chatRowStyle = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10 },
 }).row;
 
+const BTN_W = 76;
+const swipeWidth = (buttons: number) => buttons * BTN_W + 12; // 12 — отступы ряда
+
 const styles = StyleSheet.create({
   swipeRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6 },
-  swipeBtn: { width: 76, alignItems: 'center', justifyContent: 'center' },
+  swipeBtn: { width: BTN_W, alignItems: 'center', justifyContent: 'center' },
   swipeCircle: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   line: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   name: { fontSize: 16.5, fontWeight: '600', letterSpacing: -0.2, flexShrink: 1 },

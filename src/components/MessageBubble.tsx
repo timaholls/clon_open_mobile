@@ -4,18 +4,24 @@ import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Linking, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardController } from 'react-native-keyboard-controller';
-import Animated, { FadeInDown, runOnJS, useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { FadeInDown, LayoutAnimationConfig, runOnJS, useAnimatedStyle, useSharedValue, withDelay, withSequence, withSpring, withTiming, ZoomIn, ZoomOut, type SharedValue } from 'react-native-reanimated';
+import { ChecklistCard } from '@/components/ChecklistCard';
+import { BigEmoji, EmojiInline, EmojiText, ReactionEmoji } from '@/components/Emoji';
 import { LinkPreview } from '@/components/LinkPreview';
+import { Press } from '@/components/Press';
 import { AudioBubble } from '@/components/media';
 import { NetImage } from '@/components/NetImage';
 import type { Anchor } from '@/components/FocusMenu';
 import { absUrl } from '@/lib/api';
-import { albumLayout, emojiOnly } from '@/lib/compose';
+import { albumLayout } from '@/lib/compose';
+import type { Checklist } from '@/lib/checklists';
+import { onlyEmoji } from '@/lib/emoji';
 import { fmtDuration, shortUrl, timeOf } from '@/lib/format';
 import { openInternalLink, parseInternalLink } from '@/lib/links';
+import { tap } from '@/lib/haptics';
 import { useMessageFontScale } from '@/lib/settings';
 import { readCached, setCached } from '@/lib/cache';
-import { useColors } from '@/lib/theme';
+import { motion, useColors } from '@/lib/theme';
 import type { Message, MessageService } from '@/lib/types';
 
 type Props = {
@@ -27,15 +33,20 @@ type Props = {
   joinTop?: boolean;
   joinBottom?: boolean;
   highlighted?: boolean;
+  /** удаляется: пузырь гаснет и сжимается, и только потом строка уходит из ленты */
+  leaving?: boolean;
   /** пришло после открытия чата — появляется плавно; история — без анимации */
   animate?: boolean;
   /** anchor — где строка на экране: меню (FocusMenu) ставит её копию в фокус на то же место */
   onLongPress: (m: Message, anchor?: Anchor) => void;
-  onOpenImage: (m: Message) => void;
+  /** from — где на экране миниатюра: фото открывается из неё */
+  onOpenImage: (m: Message, from?: Anchor) => void;
   onOpenVideo: (m: Message) => void;
   onOpenFile: (m: Message) => void;
   onReplyPress: (id: number) => void;
   onReact: (m: Message, emoji: string) => void;
+  /** отметили пункт чек-листа — свежая карточка с сервера; нет — только просмотр */
+  onChecklist?: (messageId: number, cl: Checklist) => void;
   /** свайп влево по сообщению — ответить */
   onSwipeReply?: (m: Message) => void;
   /** крестик на отправляемом файле */
@@ -51,6 +62,11 @@ type Props = {
 };
 
 const SWIPE = 64;
+/** Удержание до меню. Пузырь начинает сжиматься под пальцем раньше — видно, что держать стоит. */
+const HOLD_MS = 250;
+/** Сколько гаснет удаляемый пузырь (ждёт ChatView). */
+export const LEAVE_MS = 170;
+type Hold = { onPressIn: () => void; onPressOut: () => void };
 
 const URL_RE = /(https?:\/\/[^\s]+)/g;
 // как на сервере (упоминания): @ник в начале текста или после пробела
@@ -65,14 +81,14 @@ const openLink = (url: string) => {
 /** Подсветка @упоминаний; «a@b.ru» — не упоминание (перед @ не пробел). */
 function withMentions(text: string, key: number, color: string) {
   const parts = text.split(MENTION_RE);
-  if (parts.length === 1) return text;
+  if (parts.length === 1) return <EmojiInline key={key} text={text} />;
   return parts.map((p, i) =>
     i % 2 && (!parts[i - 1] || /\s$/.test(parts[i - 1])) ? (
       <Text key={`${key}-${i}`} style={{ color, fontWeight: '700' }}>
         {p}
       </Text>
     ) : (
-      p
+      <EmojiInline key={`${key}-${i}`} text={p} />
     ),
   );
 }
@@ -116,7 +132,7 @@ function mediaBox(ratio: number, maxW: number) {
 }
 
 /** Размер шрифта эмодзи-сообщения по их числу (как в Telegram). */
-const BIG_EMOJI: Record<number, number> = { 1: 56, 2: 44, 3: 36 };
+const BIG_EMOJI: Record<number, number> = { 1: 76, 2: 56, 3: 46 };
 
 /** Стикер — в квадрат 160 по своим пропорциям (размер с сервера; нет — квадрат). */
 function stickerBox(w?: number | null, h?: number | null) {
@@ -125,9 +141,11 @@ function stickerBox(w?: number | null, h?: number | null) {
 }
 
 /** Фото или кадр видео до краёв пузыря; скругление даёт сам пузырь. children — кнопка «play», время. */
-function ChatImage({ uris, w, h, onLoadRatio, onPress, onLongPress, children }: { uris: (string | null | undefined)[]; w: number; h: number; onLoadRatio: (r: number) => void; onPress: () => void; onLongPress: () => void; children?: ReactNode }) {
+function ChatImage({ uris, w, h, onLoadRatio, onPress, onLongPress, hold, children }: { uris: (string | null | undefined)[]; w: number; h: number; onLoadRatio: (r: number) => void; onPress: (from: Anchor) => void; onLongPress: () => void; hold: Hold; children?: ReactNode }) {
+  const ref = useRef<View>(null);
+  const press = () => ref.current?.measureInWindow((x, y, width, height) => onPress({ x, y, width, height }));
   return (
-    <Pressable onPress={onPress} onLongPress={onLongPress} delayLongPress={250}>
+    <Pressable ref={ref} {...hold} onPress={press} onLongPress={onLongPress} delayLongPress={HOLD_MS}>
       <NetImage
         uris={uris}
         style={{ width: w, height: h, backgroundColor: '#0003' }}
@@ -174,7 +192,7 @@ function LinkedText({ text, color, linkColor, mentionColor, onLongPress }: { tex
  * Свайп влево — ответить (как в Telegram; вправо от края на iOS — системный «назад»).
  * Ловит только явный горизонтальный жест — вертикальная прокрутка ленты не страдает.
  */
-function SwipeToReply({ enabled, onReply, color, align, children }: { enabled: boolean; onReply: () => void; color: string; align: 'flex-start' | 'flex-end'; children: React.ReactNode }) {
+function SwipeToReply({ enabled, onReply, color, align, held, children }: { enabled: boolean; onReply: () => void; color: string; align: 'flex-start' | 'flex-end'; held: SharedValue<number>; children: React.ReactNode }) {
   const x = useSharedValue(0);
   const fired = useSharedValue(false);
   const pan = Gesture.Pan()
@@ -192,7 +210,9 @@ function SwipeToReply({ enabled, onReply, color, align, children }: { enabled: b
       fired.set(false);
       x.set(withSpring(0, { damping: 20, stiffness: 260 }));
     });
-  const move = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
+  // удержание (held 0…1) и уход удалённого (1…2) — в том же стиле, что и свайп: вторая обёртка на
+  // каждый пузырь замедлила бы ленту
+  const move = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }, { scale: 1 - 0.035 * held.get() }], opacity: held.get() > 1 ? 2 - held.get() : 1 }));
   const icon = useAnimatedStyle(() => ({ opacity: Math.min(1, -x.get() / SWIPE), transform: [{ scale: Math.min(1, 0.6 - x.get() / SWIPE / 2.5) }] }));
   return (
     <GestureDetector gesture={pan}>
@@ -201,7 +221,7 @@ function SwipeToReply({ enabled, onReply, color, align, children }: { enabled: b
           <Ionicons name="arrow-undo" size={18} color={color} />
         </Animated.View>
         {/* на всю ширину: проценты maxWidth у пузыря считаются от неё, как раньше от строки */}
-        <Animated.View style={[{ alignSelf: 'stretch', alignItems: align }, move]}>{children}</Animated.View>
+        <Animated.View style={[{ alignSelf: 'stretch', alignItems: align, transformOrigin: align === 'flex-end' ? 'right' : 'left' }, move]}>{children}</Animated.View>
       </View>
     </GestureDetector>
   );
@@ -246,9 +266,9 @@ function CallCard({ s, own, time, fg, muted, accent, onCallBack }: { s: Extract<
         </View>
       </View>
       {onCallBack ? (
-        <Pressable onPress={() => onCallBack(s.video)} hitSlop={8} style={styles.callBtn} accessibilityLabel="Позвонить">
+        <Press onPress={() => onCallBack(s.video)} hitSlop={8} style={styles.callBtn} accessibilityLabel="Позвонить">
           <Ionicons name={s.video ? 'videocam' : 'call'} size={22} color={accent} />
-        </Pressable>
+        </Press>
       ) : null}
     </View>
   );
@@ -285,6 +305,7 @@ function LiveTick({ state, children }: { state: string; children: ReactNode }) {
   return <Animated.View style={pop}>{children}</Animated.View>;
 }
 
+const REACTION_IN = ZoomIn.springify().damping(12).stiffness(260);
 const BUBBLE_IN = FadeInDown.springify().damping(20).stiffness(240);
 
 export const MessageBubble = memo(function MessageBubble(p: Props) {
@@ -309,10 +330,12 @@ function Bubble(p: Props) {
   const isMedia = !m.is_revoked && !sticker && (a?.type === 'image' || a?.type === 'video') && !!url;
   const hasTail = !p.joinBottom && !isMedia;
   // 1–3 эмодзи без вложения и цитаты — крупно и без пузыря, как в Telegram
-  const big = !m.is_revoked && !m.has_attachment && !m.reply_to ? emojiOnly(m.content) : 0;
+  const bigList = !m.is_revoked && !m.has_attachment && !m.reply_to ? onlyEmoji(m.content) : [];
+  const big = bigList.length;
   const bare = sticker || big > 0;
   // подпись альбома — у первого, но если его отменили до отправки, она ушла со следующим
-  const text = album ? (album.find((x) => x.content)?.content ?? '') : m.content;
+  // у чек-листа всё в карточке, а текст сообщения её повторяет
+  const text = m.checklist ? '' : album ? (album.find((x) => x.content)?.content ?? '') : m.content;
   const last = album ? album[album.length - 1] : m;
   const sending = album ? album.some((x) => x.pending) : m.pending;
   // Пропорции: сервер → запомненные при загрузке → квадрат. Состояние переживает подмену
@@ -330,19 +353,31 @@ function Bubble(p: Props) {
   const box = album ? { w: maxW, h: 0 } : mediaBox(srvRatio || seenRatio || 1, maxW);
   // неотправленное (id временный) — никаких действий, сервер его ещё не знает
   const rootRef = useRef<View>(null);
+  const held = useSharedValue(0);
+  const hold: Hold = {
+    onPressIn: () => {
+      if (!sending && !p.selecting) held.set(withDelay(80, withTiming(1, { duration: HOLD_MS })));
+    },
+    onPressOut: () => held.set(withSpring(0, motion.release)),
+  };
+  useEffect(() => {
+    if (p.leaving) held.set(withTiming(2, { duration: LEAVE_MS }));
+  }, [p.leaving, held]);
   const longPress = async () => {
     if (sending) return;
+    tap(); // сразу, а не когда нарисуется меню
     // Клавиатура открыта (поле ввода держит фокус и после отправки) — сначала убрать её, а мерить
     // потом: меню закрывает клавиатуру само, лента опускается на её высоту, а меню оставалось
     // висеть над прежним местом сообщения.
     if (KeyboardController.isVisible()) await KeyboardController.dismiss();
-    // отклик даёт само меню (FocusMenu) — здесь только меряем строку, кадром позже: отступ ленты
+    // меряем строку кадром позже: отступ ленты
     // под клавиатуру к этому моменту уже применён
     const node = rootRef.current as unknown as View | null;
     if (!node) return p.onLongPress(m);
     requestAnimationFrame(() => node.measureInWindow((x, y, width, height) => p.onLongPress(m, { x, y, width, height })));
   };
   const open = (fn: (m: Message) => void, x = m) => () => !x.pending && fn(x);
+  const openImage = (x: Message) => (from: Anchor) => !x.pending && p.onOpenImage(x, from);
   const linkText = m.is_revoked || call ? '' : text || (a?.type === 'link' ? a.url || '' : '');
   const previewUrl = firstUrl(linkText);
   // приглашения и ссылки на чаты открываются внутри приложения — превью сайта им не нужно;
@@ -381,8 +416,9 @@ function Bubble(p: Props) {
   const reply = m.reply_to ? (
     <Pressable
       onPress={() => p.onReplyPress(m.reply_to!.id)}
+      {...hold}
       onLongPress={longPress}
-      delayLongPress={250}
+      delayLongPress={HOLD_MS}
       style={[
         styles.reply,
         { borderLeftColor: own ? fg : c.accent, backgroundColor: (own ? fg : c.accent) + '26' },
@@ -393,9 +429,7 @@ function Bubble(p: Props) {
       <Text style={[styles.replyName, { color: own ? fg : c.accent }]} numberOfLines={1}>
         {m.reply_to.sender_name}
       </Text>
-      <Text style={[styles.replyText, { color: fg }]} numberOfLines={1}>
-        {m.reply_to.content}
-      </Text>
+      <EmojiText style={[styles.replyText, { color: fg }]} numberOfLines={1} text={m.reply_to.content.slice(0, 120)} />
     </Pressable>
   ) : null;
 
@@ -424,15 +458,19 @@ function Bubble(p: Props) {
     >
       {/* кружок слева у всех, как в Telegram; условный элемент перед контентом не пересоздаёт пузырь */}
       {p.selecting ? (
-        <View style={[styles.check, p.selected ? { backgroundColor: c.accentFill, borderColor: c.accentFill } : { borderColor: c.textMuted }]}>
-          {p.selected ? <Ionicons name="checkmark" size={15} color="#fff" /> : null}
-        </View>
+        <Animated.View entering={ZoomIn.duration(160)} style={[styles.check, p.selected ? { backgroundColor: c.accentFill, borderColor: c.accentFill } : { borderColor: c.textMuted }]}>
+          {p.selected ? (
+            <Animated.View entering={ZoomIn.springify().damping(12).stiffness(320)}>
+              <Ionicons name="checkmark" size={15} color="#fff" />
+            </Animated.View>
+          ) : null}
+        </Animated.View>
       ) : null}
       <View style={styles.content}>
-      <SwipeToReply enabled={!p.selecting && !!p.onSwipeReply && !sending && !m.is_revoked} onReply={() => p.onSwipeReply?.(m)} color={c.accent} align={own ? 'flex-end' : 'flex-start'}>
+      <SwipeToReply enabled={!p.selecting && !!p.onSwipeReply && !sending && !m.is_revoked} onReply={() => p.onSwipeReply?.(m)} color={c.accent} align={own ? 'flex-end' : 'flex-start'} held={held}>
       {bare ? (
         // стикер и крупные эмодзи — без пузыря; нажатие ничего не открывает, долгое — меню
-        <Pressable onLongPress={longPress} delayLongPress={250} style={[{ alignItems: own ? 'flex-end' : 'flex-start' }, sending && { opacity: 0.75 }]}>
+        <Pressable {...hold} onLongPress={longPress} delayLongPress={HOLD_MS} style={[{ alignItems: own ? 'flex-end' : 'flex-start' }, sending && { opacity: 0.75 }]}>
           {sticker ? (
             <>
               {reply}
@@ -443,19 +481,20 @@ function Bubble(p: Props) {
             </>
           ) : (
             <>
-              <Text style={{ fontSize: BIG_EMOJI[big], lineHeight: BIG_EMOJI[big] * 1.2 }}>{m.content}</Text>
+              <BigEmoji list={bigList} size={BIG_EMOJI[big]} onLongPress={longPress} {...hold} />
               {meta}
             </>
           )}
         </Pressable>
       ) : (
       <Pressable
+        {...hold}
         onLongPress={longPress}
-        delayLongPress={250}
+        delayLongPress={HOLD_MS}
         style={[
           styles.bubble,
           { backgroundColor: bg },
-          // входящие — мягкая тень вместо рамки: пузырь «лежит» на обоях
+          // входящие — мягкая тень (на Android — тонкая линия): пузырь отделён от обоев
           !own && styles.inShadow,
           // хвостик у последнего в серии — угол на его стороне прямой, хвост продолжает его
           own
@@ -497,8 +536,9 @@ function Bubble(p: Props) {
                           w={size.w}
                           h={size.h}
                           onLoadRatio={(r) => r > 0 && rememberRatio(absUrl(xa.url), r)}
-                          onPress={open(video ? p.onOpenVideo : p.onOpenImage, x)}
+                          onPress={video ? open(p.onOpenVideo, x) : openImage(x)}
                           onLongPress={longPress}
+                          hold={hold}
                         >
                           {video ? (
                             <View style={[styles.play, styles.playSmall]} pointerEvents="none">
@@ -523,13 +563,13 @@ function Bubble(p: Props) {
             ) : null}
             {!album && a?.type === 'image' && url ? (
               // 1280 — чётко на экране 3x; 480 и оригинал — запасные (старый сервер, ошибка)
-              <ChatImage uris={isGif(a) ? [url] : [absUrl(a.preview_url), absUrl(a.thumb_url), url]} w={box.w} h={box.h} onLoadRatio={learnRatio} onPress={open(p.onOpenImage)} onLongPress={longPress}>
+              <ChatImage uris={isGif(a) ? [url] : [absUrl(a.preview_url), absUrl(a.thumb_url), url]} w={box.w} h={box.h} onLoadRatio={learnRatio} onPress={openImage(m)} onLongPress={longPress} hold={hold}>
                 {onMedia ? meta : null}
               </ChatImage>
             ) : null}
             {!album && a?.type === 'video' && url ? (
               a.preview_url || a.thumb_url ? (
-                <ChatImage uris={[absUrl(a.preview_url), absUrl(a.thumb_url)]} w={box.w} h={box.h} onLoadRatio={learnRatio} onPress={open(p.onOpenVideo)} onLongPress={longPress}>
+                <ChatImage uris={[absUrl(a.preview_url), absUrl(a.thumb_url)]} w={box.w} h={box.h} onLoadRatio={learnRatio} onPress={open(p.onOpenVideo)} onLongPress={longPress} hold={hold}>
                   <View style={styles.play} pointerEvents="none">
                     <Ionicons name="play" size={26} color="#fff" style={{ marginLeft: 3 }} />
                   </View>
@@ -538,7 +578,7 @@ function Bubble(p: Props) {
                 </ChatImage>
               ) : (
                 // кадра нет (сервер без ffmpeg) — тёмная заглушка с именем файла
-                <Pressable onPress={open(p.onOpenVideo)} onLongPress={longPress} delayLongPress={250} style={{ width: box.w, height: box.h, backgroundColor: '#111' }}>
+                <Pressable onPress={open(p.onOpenVideo)} {...hold} onLongPress={longPress} delayLongPress={HOLD_MS} style={{ width: box.w, height: box.h, backgroundColor: '#111' }}>
                   <View style={styles.play} pointerEvents="none">
                     <Ionicons name="play" size={26} color="#fff" style={{ marginLeft: 3 }} />
                   </View>
@@ -552,7 +592,7 @@ function Bubble(p: Props) {
             ) : null}
             {a?.type === 'audio' && url ? <AudioBubble url={url} color={own ? c.accentFill : c.accent} muted={muted} /> : null}
             {(a?.type === 'document' || a?.type === 'other') && url ? (
-              <Pressable onPress={open(p.onOpenFile)} onLongPress={longPress} delayLongPress={250} style={styles.file}>
+              <Pressable onPress={open(p.onOpenFile)} {...hold} onLongPress={longPress} delayLongPress={HOLD_MS} style={styles.file}>
                 <View style={[styles.fileIcon, { backgroundColor: c.accentFill }]}>
                   <Ionicons name="document-text" size={22} color="#fff" />
                 </View>
@@ -564,7 +604,9 @@ function Bubble(p: Props) {
                 </View>
               </Pressable>
             ) : null}
-            {a?.type === 'checklist' ? <Text style={{ color: muted, fontStyle: 'italic' }}>Чек-лист — откройте на сайте</Text> : null}
+            {m.checklist ? (
+              <ChecklistCard cl={m.checklist} fg={fg} muted={muted} accent={own ? c.bubbleOutTick : c.accent} onChange={p.onChecklist && ((cl) => p.onChecklist!(m.id, cl))} onLongPress={longPress} />
+            ) : null}
             {call ? (
               <CallCard s={call} own={own} time={timeOf(m.created_at)} fg={fg} muted={muted} accent={own ? fg : c.accent} onCallBack={p.onCallBack} />
             ) : text ? (
@@ -595,20 +637,28 @@ function Bubble(p: Props) {
       </Pressable>
       )}
 
+      {/* у истории появление пропускаем: анимируется только то, что добавилось при открытом чате */}
+      <LayoutAnimationConfig skipEntering>
       {m.reactions?.length ? (
         <View style={[styles.reactions, own ? { justifyContent: 'flex-end' } : null]}>
           {m.reactions.map((r) => (
-            <Pressable
-              key={r.emoji}
-              onPress={() => p.onReact(m, r.emoji)}
-              style={[styles.chip, { backgroundColor: r.includes_me ? c.accentFill : c.surface2, borderColor: c.border }]}
-            >
-              <Text style={{ fontSize: 14 }}>{r.emoji}</Text>
-              <Text style={{ color: r.includes_me ? '#fff' : c.text, fontSize: 12, fontWeight: '600' }}>{r.count}</Text>
-            </Pressable>
+            <Animated.View key={r.emoji} entering={REACTION_IN} exiting={ZoomOut.duration(120)}>
+              <Press
+                haptic="tick"
+                scaleTo={0.88}
+                dim={1}
+                onPress={() => p.onReact(m, r.emoji)}
+                style={[styles.chip, { backgroundColor: r.includes_me ? c.accentFill : c.surface2, borderColor: r.includes_me ? c.accentFill : c.border }]}
+                accessibilityLabel={`Реакция ${r.emoji}, ${r.count}`}
+              >
+                <ReactionEmoji key={String(r.includes_me)} messageId={m.id} e={r.emoji} size={19} />
+                <Text style={{ color: r.includes_me ? '#fff' : c.text, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] }}>{r.count}</Text>
+              </Press>
+            </Animated.View>
           ))}
         </View>
       ) : null}
+      </LayoutAnimationConfig>
       </SwipeToReply>
       </View>
       {/* поверх всей строки: в режиме выбора нажатие только отмечает — без открытия фото, ссылок и меню */}
@@ -643,7 +693,11 @@ const styles = StyleSheet.create({
   check: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
   bubble: { maxWidth: '82%', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16 },
   tail: { position: 'absolute', bottom: 0, width: TAIL_W, height: 14 },
-  inShadow: { boxShadow: '0 1px 1.5px rgba(0, 0, 0, 0.14)' },
+  // Android рисует размытую тень заново на каждом кадре прокрутки и у каждого пузыря — там тонкая линия
+  inShadow:
+    Platform.OS === 'android'
+      ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(0, 0, 0, 0.12)' }
+      : { boxShadow: '0 1px 1.5px rgba(0, 0, 0, 0.14)' },
   sender: { fontSize: 14.5, fontWeight: '700', marginBottom: 2 },
   reply: { borderLeftWidth: 3, borderRadius: 6, paddingVertical: 5, paddingHorizontal: 8, marginBottom: 6 },
   replyName: { fontSize: 14.5, fontWeight: '600', lineHeight: 19 },

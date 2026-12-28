@@ -1,22 +1,18 @@
 import { Ionicons } from '@expo/vector-icons';
-import {
-  AudioModule,
-  RecordingPresets,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
-import { useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type Ref } from 'react';
-import { Alert, BackHandler, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
+import { useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type ReactNode, type Ref } from 'react';
+import { Alert, BackHandler, Keyboard, Linking, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated, { FadeInDown, FadeOutDown, useAnimatedStyle, useSharedValue, withSpring, ZoomIn, ZoomOut } from 'react-native-reanimated';
+import { EmojiText } from '@/components/Emoji';
+import { Press, RowPress } from '@/components/Press';
 import { SendPreview } from '@/components/SendPreview';
 import { Avatar } from '@/components/ui';
+import { startVoice, VoiceRecorder, type Voice } from '@/components/VoiceRecorder';
 import { getCached, readCached, setCached } from '@/lib/cache';
-import { fmtDuration } from '@/lib/format';
-import { tap } from '@/lib/hooks';
-import { useColors } from '@/lib/theme';
+import { success, tap } from '@/lib/haptics';
+import { fieldFont } from '@/lib/emojiFont';
+import { motion, useColors } from '@/lib/theme';
 import type { Message } from '@/lib/types';
 
 // width/height из галереи — чтобы пузырь отправляемого фото сразу был нужной формы, а не квадратом
@@ -33,6 +29,8 @@ type Props = {
   onCancelMode: () => void;
   onSendText: (text: string) => void;
   /** asAlbum — фото/видео одним альбомом (окно перед отправкой) */
+  /** «Чек-лист» в меню «Прикрепить» — только в группе, где его можно создать */
+  onChecklist?: () => void;
   onSendFiles: (files: PickedFile[], caption: string, asAlbum?: boolean) => void;
   /** панель эмодзи/стикеров открыта — на кнопке клавиатура */
   panelOpen?: boolean;
@@ -50,7 +48,6 @@ type Props = {
 // слово под курсором, начатое с @ (тот же набор символов, что ищет сервер)
 const MENTION_AT_CURSOR = /(?:^|\s)@([A-Za-zА-Яа-яЁё0-9_.\-]{0,32})$/;
 
-const MAX_RECORD_SEC = 300;
 const MIME_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -61,14 +58,25 @@ const MIME_EXT: Record<string, string> = {
 };
 
 type MediaMode = 'compressed' | 'original' | 'camera';
-type AttachKey = MediaMode | 'file';
+type AttachKey = MediaMode | 'file' | 'checklist';
 // цвета плиток — как в макете: фото фиолетовым, HD и файл синим, камера зелёным
 const ATTACH: { key: AttachKey; label: string; icon: ComponentProps<typeof Ionicons>['name']; color: string }[] = [
   { key: 'compressed', label: 'Фото или видео', icon: 'images-outline', color: '#a855f7' },
   { key: 'original', label: 'Фото или видео в исходном качестве', icon: 'images-outline', color: '#3b82f6' },
   { key: 'camera', label: 'Камера', icon: 'camera-outline', color: '#22c55e' },
   { key: 'file', label: 'Файл', icon: 'document-outline', color: '#3b82f6' },
+  { key: 'checklist', label: 'Чек-лист', icon: 'checkbox-outline', color: '#22c55e' },
 ];
+
+/** «+» поворачивается в «×», а не подменяется. */
+function Turn({ on, children }: { on: boolean; children: ReactNode }) {
+  const r = useSharedValue(on ? 1 : 0);
+  useEffect(() => {
+    r.set(withSpring(on ? 1 : 0, motion.pop));
+  }, [on, r]);
+  const style = useAnimatedStyle(() => ({ transform: [{ rotate: `${r.get() * 45}deg` }] }));
+  return <Animated.View style={style}>{children}</Animated.View>;
+}
 
 export function Composer({ ref, ...p }: Props) {
   const c = useColors();
@@ -89,17 +97,9 @@ export function Composer({ ref, ...p }: Props) {
   const [attachMenu, setAttachMenu] = useState(false);
   /** выбранные фото/видео — в окне перед отправкой; hd — выбраны «в исходном качестве» */
   const [preview, setPreview] = useState<{ files: PickedFile[]; hd: boolean } | null>(null);
-  const [recording, setRecording] = useState(false);
-  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
-  const rec = useAudioRecorderState(recorder, 120);
-  // последние уровни громкости для волны (metering — дБ, примерно −60…0)
-  const [levels, setLevels] = useState<number[]>([]);
-  useEffect(() => {
-    if (!recording) return setLevels([]);
-    const db = rec.metering ?? -60;
-    const l = Math.max(0, Math.min(1, (db + 60) / 60));
-    setLevels((p) => [...p.slice(-23), l]);
-  }, [rec.durationMillis, recording]);
+  /** идёт запись голосового; сам рекордер живёт в VoiceRecorder — только пока пишем */
+  const [voice, setVoice] = useState<Voice | null>(null);
+  const recording = !!voice;
   const holdRef = useRef(false);
   const [holding, setHolding] = useState(false);
   const inputRef = useRef<TextInput>(null);
@@ -227,6 +227,7 @@ export function Composer({ ref, ...p }: Props) {
   const pickFailed = (e: any) => Alert.alert('Не удалось открыть', e?.message || 'Попробуйте ещё раз');
   const attach = (key: AttachKey) => {
     setAttachMenu(false);
+    if (key === 'checklist') return p.onChecklist?.();
     (key === 'file' ? pickFile() : pickMedia(key)).catch(pickFailed);
   };
 
@@ -243,74 +244,70 @@ export function Composer({ ref, ...p }: Props) {
     if (p.draftKey) setCached(p.draftKey, '');
   };
 
+  // палец могли отпустить раньше, чем микрофон включился, — тогда запись не начинаем вовсе
+  const released = useRef(false);
   const startRecording = async () => {
     // двойной тап: второй prepareToRecordAsync на Android бросает исключение
     if (recBusy.current || justSent()) return;
     recBusy.current = true;
-    // без try…finally: React Compiler такой try пока не компилирует
-    await (async () => {
-      const perm = await AudioModule.requestRecordingPermissionsAsync();
-      if (!perm.granted) return Alert.alert('Нет доступа к микрофону', 'Разрешите запись звука в настройках телефона.');
-      await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true });
-      await recorder.prepareToRecordAsync();
-      recorder.record();
-      setRecording(true);
-      tap();
-    })().catch(() => {
-      setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
-    }).finally(() => {
-      recBusy.current = false;
-    });
+    released.current = false;
+    const v = await startVoice();
+    recBusy.current = false;
+    if (!v) return;
+    if (released.current) {
+      v.stop();
+      return;
+    }
+    tap();
+    setVoice(v);
   };
 
   const stopRecording = async (submit: boolean) => {
+    released.current = true;
+    if (!voice) return;
     if (submit) lastSendAt.current = Date.now();
-    setRecording(false);
-    const sec = rec.durationMillis / 1000;
-    try {
-      await recorder.stop();
-    } catch {}
-    await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
-    if (!submit || !recorder.uri) return;
-    if (sec < 1) return Alert.alert('Слишком коротко', 'Удерживайте запись хотя бы секунду.');
-    p.onSendFiles([{ uri: recorder.uri, name: `voice_${Date.now()}.m4a`, mimeType: 'audio/mp4' }], '');
+    setVoice(null);
+    const r = await voice.stop();
+    if (!submit || !r) return;
+    if (r.sec < 1) return Alert.alert('Слишком коротко', 'Удерживайте запись хотя бы секунду.');
+    success();
+    p.onSendFiles([{ uri: r.uri, name: `voice_${Date.now()}.m4a`, mimeType: 'audio/mp4' }], '');
   };
 
-  useEffect(() => {
-    if (recording && rec.durationMillis / 1000 >= MAX_RECORD_SEC) stopRecording(true);
-  }, [rec.durationMillis]);
-
   const modeMsg = p.editing || p.replyTo;
+  const typed = !recording && (!!text.trim() || !!p.editing);
+  const face = typed ? (p.editing ? 'checkmark' : 'send') : recording ? 'send' : 'mic';
 
   return (
     <View style={[styles.wrap, { backgroundColor: c.surface, borderTopColor: c.border, paddingBottom: 8 }]}>
       {modeMsg ? (
-        <View style={[styles.mode, { borderLeftColor: c.accent }]}>
+        <Animated.View key={p.editing ? 'edit' : 'reply'} entering={FadeInDown.duration(170)} exiting={FadeOutDown.duration(110)} style={[styles.mode, { borderLeftColor: c.accent }]}>
           <Ionicons name={p.editing ? 'create-outline' : 'arrow-undo-outline'} size={18} color={c.accent} />
           <View style={{ flex: 1 }}>
             <Text style={{ color: c.accent, fontWeight: '700', fontSize: 13 }}>{p.editing ? 'Редактирование' : modeMsg.sender_name}</Text>
-            <Text style={{ color: c.textMuted, fontSize: 13 }} numberOfLines={1}>
-              {modeMsg.content || (modeMsg.is_sticker ? 'Стикер' : modeMsg.attachment?.name || 'Вложение')}
-            </Text>
+            <EmojiText
+              style={{ color: c.textMuted, fontSize: 13 }}
+              numberOfLines={1}
+              text={modeMsg.content.slice(0, 120) || (modeMsg.is_sticker ? 'Стикер' : modeMsg.attachment?.name || 'Вложение')}
+            />
           </View>
-          <Pressable
+          <Press
             onPress={p.onCancelMode} // текст правки уберёт эффект окончания правки
             hitSlop={10}
-            style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
             accessibilityLabel="Отменить"
           >
             <Ionicons name="close" size={20} color={c.textMuted} />
-          </Pressable>
-        </View>
+          </Press>
+        </Animated.View>
       ) : null}
 
       {suggestions.length ? (
-        <View style={[styles.mentions, { borderColor: c.border }]}>
+        <Animated.View entering={FadeInDown.duration(170)} exiting={FadeOutDown.duration(110)} style={[styles.mentions, { borderColor: c.border }]}>
           {suggestions.map((u) => (
-            <Pressable
+            <RowPress
               key={u.id}
               onPress={() => insertMention(u)}
-              style={({ pressed }) => [styles.mentionRow, { opacity: pressed ? 0.6 : 1 }]}
+              style={styles.mentionRow}
               accessibilityLabel={`Упомянуть ${u.name}`}
             >
               <Avatar size={30} url={u.avatar_url} thumb={u.avatar_thumb_url} letter={u.name[0]} seed={u.id} />
@@ -320,9 +317,9 @@ export function Composer({ ref, ...p }: Props) {
               <Text style={{ color: c.textMuted, flexShrink: 1 }} numberOfLines={1}>
                 @{u.username}
               </Text>
-            </Pressable>
+            </RowPress>
           ))}
-        </View>
+        </Animated.View>
       ) : null}
 
       {attachMenu ? (
@@ -331,16 +328,16 @@ export function Composer({ ref, ...p }: Props) {
         <Animated.View entering={FadeInDown.duration(180)} exiting={FadeOutDown.duration(120)} style={[styles.attach, { backgroundColor: c.surface, borderColor: c.border }]}>
           <View style={styles.attachHead}>
             <Text style={[styles.attachTitle, { color: c.text }]}>Прикрепить</Text>
-            <Pressable onPress={() => setAttachMenu(false)} hitSlop={8} style={({ pressed }) => [styles.attachClose, { backgroundColor: c.surface2, opacity: pressed ? 0.7 : 1 }]} accessibilityLabel="Закрыть">
+            <Press onPress={() => setAttachMenu(false)} hitSlop={8} style={[styles.attachClose, { backgroundColor: c.surface2 }]} accessibilityLabel="Закрыть">
               <Ionicons name="close" size={20} color={c.text} />
-            </Pressable>
+            </Press>
           </View>
           <View style={styles.attachGrid}>
-            {ATTACH.map((a) => (
-              <Pressable
+            {ATTACH.filter((a) => a.key !== 'checklist' || p.onChecklist).map((a) => (
+              <Press
                 key={a.key}
                 onPress={() => attach(a.key)}
-                style={({ pressed }) => [styles.attachTile, { backgroundColor: c.surface2, borderColor: c.border, opacity: pressed ? 0.7 : 1 }]}
+                style={[styles.attachTile, { backgroundColor: c.surface2, borderColor: c.border }]}
                 accessibilityLabel={a.label}
               >
                 {a.key === 'original' ? (
@@ -351,7 +348,7 @@ export function Composer({ ref, ...p }: Props) {
                   <Ionicons name={a.icon} size={34} color={a.color} />
                 )}
                 <Text style={[styles.attachLabel, { color: c.text }]}>{a.label}</Text>
-              </Pressable>
+              </Press>
             ))}
           </View>
         </Animated.View>
@@ -362,34 +359,26 @@ export function Composer({ ref, ...p }: Props) {
       <View style={styles.row}>
         {recording ? (
           <>
-            <Pressable onPress={() => stopRecording(false)} style={({ pressed }) => [styles.side, { backgroundColor: c.surface2, opacity: pressed ? 0.7 : 1 }]} accessibilityLabel="Отменить запись">
+            <Press onPress={() => stopRecording(false)} style={[styles.side, { backgroundColor: c.surface2 }]} accessibilityLabel="Отменить запись">
               <Ionicons name="trash-outline" size={20} color={c.danger} />
-            </Pressable>
-            <View style={[styles.recBox, { backgroundColor: c.surface2 }]}>
-              <View style={[styles.recDot, { backgroundColor: c.danger }]} />
-              <Text style={{ color: c.text, fontVariant: ['tabular-nums'] }}>{fmtDuration(rec.durationMillis / 1000)}</Text>
-              {/* живая волна громкости — видно, что микрофон слышит */}
-              <View style={styles.wave}>
-                {levels.map((l, i) => (
-                  <View key={i} style={[styles.waveBar, { height: 4 + l * 22, backgroundColor: c.accent }]} />
-                ))}
-              </View>
-              {holding ? <Text style={{ color: c.textMuted, fontSize: 12 }}>отпустите — отправить</Text> : null}
-            </View>
+            </Press>
+            <VoiceRecorder voice={voice!} holding={holding} onLimit={() => stopRecording(true)} />
           </>
         ) : (
           <>
             {!p.editing ? (
-              <Pressable
+              <Press
                 onPress={() => {
                   Keyboard.dismiss(); // панель встаёт над полем — клавиатура закрыла бы её
                   setAttachMenu((v) => !v);
                 }}
-                style={({ pressed }) => [styles.side, { backgroundColor: attachMenu ? c.accentFill : c.surface2, opacity: pressed ? 0.7 : 1 }]}
+                style={[styles.side, { backgroundColor: attachMenu ? c.accentFill : c.surface2 }]}
                 accessibilityLabel={attachMenu ? 'Закрыть «Прикрепить»' : 'Прикрепить'}
               >
-                <Ionicons name={attachMenu ? 'close' : 'add'} size={28} color={attachMenu ? '#fff' : c.text} />
-              </Pressable>
+                <Turn on={attachMenu}>
+                  <Ionicons name="add" size={28} color={attachMenu ? '#fff' : c.text} />
+                </Turn>
+              </Press>
             ) : null}
             <View style={[styles.inputBox, { backgroundColor: c.surface2 }]}>
               <TextInput
@@ -405,50 +394,51 @@ export function Composer({ ref, ...p }: Props) {
                 placeholderTextColor={c.textMuted}
                 multiline
                 maxLength={8000}
-                style={[styles.input, { color: c.text }]}
+                style={[styles.input, { color: c.text }, fieldFont(text)]}
               />
               {p.onTogglePanel ? (
-                <Pressable
+                <Press
                   onPress={p.onTogglePanel}
                   hitSlop={6}
-                  style={({ pressed }) => [styles.emojiBtn, { opacity: pressed ? 0.6 : 1 }]}
+                  style={styles.emojiBtn}
                   accessibilityLabel={p.panelOpen ? 'Клавиатура' : 'Эмодзи и стикеры'}
                 >
-                  <Ionicons name={p.panelOpen ? 'keypad-outline' : 'happy-outline'} size={24} color={c.textMuted} />
-                </Pressable>
+                  <Animated.View key={p.panelOpen ? 'k' : 'e'} entering={ZoomIn.duration(140)}>
+                    <Ionicons name={p.panelOpen ? 'keypad-outline' : 'happy-outline'} size={24} color={c.textMuted} />
+                  </Animated.View>
+                </Press>
               ) : null}
             </View>
           </>
         )}
-        {!recording && (text.trim() || p.editing) ? (
-          <Pressable onPress={send} style={({ pressed }) => [styles.side, { backgroundColor: c.accentFill, opacity: pressed ? 0.7 : 1 }]} accessibilityLabel={p.editing ? 'Сохранить' : 'Отправить'}>
-            <Ionicons name={p.editing ? 'checkmark' : 'send'} size={18} color="#fff" />
-          </Pressable>
-        ) : (
-          // нажатие — запись / отправка записанного; удержание — запись, пока держите палец
-          <Pressable
-            key="voice"
-            onPress={() => (recording ? stopRecording(true) : startRecording())}
-            onLongPress={() => {
-              if (recording) return;
-              holdRef.current = true;
-              setHolding(true);
-              startRecording();
-            }}
-            delayLongPress={250}
-            onPressOut={() => {
-              if (!holdRef.current) return;
-              holdRef.current = false;
-              setHolding(false);
-              stopRecording(true);
-            }}
-            // микрофон — залитая зелёная кнопка, как «отправить»: главное действие поля всегда заметно
-            style={({ pressed }) => [styles.side, { backgroundColor: c.accentFill, opacity: pressed ? 0.7 : 1 }]}
-            accessibilityLabel={recording ? 'Отправить голосовое' : 'Записать голосовое (удерживайте)'}
-          >
-            <Ionicons name={recording ? 'send' : 'mic'} size={recording ? 18 : 22} color="#fff" />
-          </Pressable>
-        )}
+        {/* «Отправить», «сохранить», микрофон — одна кнопка: значок сменяется пружиной, а сама она не
+            пересоздаётся — и удержание записи, и отпускание пальца (onPressOut) доходят до неё же.
+            Есть текст — отправка; нет — нажатие начинает запись, удержание — запись, пока держите */}
+        <Press
+          haptic="none"
+          scaleTo={recording ? 1.12 : 0.86}
+          onPress={() => (typed ? send() : recording ? stopRecording(true) : startRecording())}
+          onLongPress={() => {
+            if (recording || typed) return;
+            holdRef.current = true;
+            setHolding(true);
+            startRecording();
+          }}
+          delayLongPress={250}
+          onPressOut={() => {
+            if (!holdRef.current) return;
+            holdRef.current = false;
+            setHolding(false);
+            stopRecording(true);
+          }}
+          style={[styles.side, { backgroundColor: c.accentFill }]}
+          accessibilityRole="button"
+          accessibilityLabel={typed ? (p.editing ? 'Сохранить' : 'Отправить') : recording ? 'Отправить голосовое' : 'Записать голосовое (удерживайте)'}
+        >
+          <Animated.View key={face} entering={ZoomIn.springify().damping(14).stiffness(320)} exiting={ZoomOut.duration(90)} style={styles.sideIcon}>
+            <Ionicons name={face} size={face === 'mic' ? 22 : face === 'send' ? 18 : 22} color="#fff" />
+          </Animated.View>
+        </Press>
       </View>
 
       <SendPreview
@@ -482,15 +472,12 @@ const styles = StyleSheet.create({
   wrap: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingTop: 8 },
   row: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   // кнопки по бокам — круглые, поле — пилюля (как в Telegram)
+  sideIcon: { position: 'absolute' },
   side: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   inputBox: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', borderRadius: 22 },
   input: { flex: 1, minHeight: 44, maxHeight: 140, paddingLeft: 14, paddingRight: 4, paddingTop: 11, paddingBottom: 11, fontSize: 16 },
   emojiBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
   mode: { flexDirection: 'row', alignItems: 'center', gap: 10, borderLeftWidth: 3, paddingLeft: 10, marginBottom: 8, marginHorizontal: 4 },
-  recBox: { flex: 1, height: 42, borderRadius: 18, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 },
-  recDot: { width: 10, height: 10, borderRadius: 5, marginRight: 10 },
-  wave: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 2, marginHorizontal: 10, height: 28, overflow: 'hidden' },
-  waveBar: { width: 3, borderRadius: 2 },
   mentions: { borderBottomWidth: StyleSheet.hairlineWidth, marginBottom: 8, paddingBottom: 4 },
   mentionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 4 },
 });

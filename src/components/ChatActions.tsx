@@ -7,7 +7,8 @@ import { FocusMenu, MenuCard, MenuDivider, MenuItem } from '@/components/FocusMe
 import { QuickReply } from '@/components/QuickReply';
 import { api } from '@/lib/api';
 import { loadChats } from '@/lib/chats';
-import { tick, useStableCallback } from '@/lib/hooks';
+import { tick } from '@/lib/haptics';
+import { useStableCallback } from '@/lib/hooks';
 import type { ChatItem, Folder } from '@/lib/types';
 
 export const fetchFolders = () => api<{ folders: Folder[] }>('/messenger/api/folders/').then((r) => r.folders);

@@ -2,38 +2,17 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import Animated, { Easing, Extrapolation, Keyframe, interpolate, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { BottomSheet, Host } from '@expo/ui';
+import { Press, RowPress } from '@/components/Press';
 import { NetImage } from '@/components/NetImage';
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
-import { tick } from '@/lib/hooks';
+import { tick, toggle } from '@/lib/haptics';
 import { useLowMotion } from '@/lib/motion';
-import { ActivityIndicator, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, StyleSheet, Switch, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { absUrl } from '@/lib/api';
 import { motion, radius, shadow, useColors, useIsDark } from '@/lib/theme';
 
 export type IconName = ComponentProps<typeof Ionicons>['name'];
-
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
-/** Кнопка, которая под пальцем чуть сжимается на пружине (UI-поток) — отклик «дорогих» приложений. */
-export function ScalePress({ style, scaleTo = 0.94, onPressIn, onPressOut, ...props }: Omit<PressableProps, 'style'> & { style?: StyleProp<ViewStyle>; scaleTo?: number }) {
-  const s = useSharedValue(1);
-  const anim = useAnimatedStyle(() => ({ transform: [{ scale: s.get() }] }));
-  return (
-    <AnimatedPressable
-      {...props}
-      onPressIn={(e) => {
-        s.set(withSpring(scaleTo, motion.press));
-        onPressIn?.(e);
-      }}
-      onPressOut={(e) => {
-        s.set(withSpring(1, motion.press));
-        onPressOut?.(e);
-      }}
-      style={[style, anim]}
-    />
-  );
-}
 
 const LETTER_BG = ['#1f6f4a', '#2563eb', '#9333ea', '#c2410c', '#0e7490', '#be185d', '#4d7c0f'];
 
@@ -135,7 +114,7 @@ export function IconButton({
 }) {
   const c = useColors();
   return (
-    <ScalePress
+    <Press
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
@@ -153,7 +132,7 @@ export function IconButton({
       }}
     >
       <Ionicons name={name} size={size * 0.5} color={color ?? (filled ? c.onAccent : c.text)} />
-    </ScalePress>
+    </Press>
   );
 }
 
@@ -212,16 +191,16 @@ export function Sheet({
           {shown.actions?.length ? (
             <View style={[styles.actions, { backgroundColor: c.surface2 }]}>
               {shown.actions.map((a, i) => (
-                <Pressable
+                <RowPress
                   key={a.label}
                   onPress={() => run(a.onPress)}
                   accessibilityRole="button"
-                  style={({ pressed }) => [styles.action, pressed && { backgroundColor: c.border }]}
+                  style={styles.action}
                 >
                   <Ionicons name={a.icon} size={22} color={a.danger ? c.danger : c.accent} />
                   <Text style={{ flex: 1, fontSize: 16.5, color: a.danger ? c.danger : c.text }}>{a.label}</Text>
                   {i ? <View style={[styles.actionSep, { backgroundColor: c.border }]} /> : null}
-                </Pressable>
+                </RowPress>
               ))}
             </View>
           ) : null}
@@ -264,14 +243,14 @@ export function ErrorState({ text, onRetry }: { text?: string; onRetry?: () => u
   return (
     <Empty icon="cloud-offline-outline" title="Не удалось загрузить" text={text}>
       {onRetry ? (
-        <Pressable
+        <Press
           onPress={() => onRetry()}
           hitSlop={8}
           accessibilityRole="button"
-          style={({ pressed }) => ({ marginTop: 16, opacity: pressed ? 0.6 : 1 })}
+          style={{ marginTop: 16 }}
         >
           <Text style={{ color: c.accent, fontWeight: '700' }}>Повторить</Text>
-        </Pressable>
+        </Press>
       ) : null}
     </Empty>
   );
@@ -294,7 +273,7 @@ export function Button({
   const bg = kind === 'primary' ? c.accentFill : c.surface2;
   const fg = kind === 'primary' ? c.onAccent : kind === 'danger' ? c.danger : c.text;
   return (
-    <ScalePress
+    <Press
       onPress={onPress}
       disabled={disabled || loading}
       accessibilityRole="button"
@@ -304,7 +283,26 @@ export function Button({
       style={[styles.button, { backgroundColor: bg, opacity: disabled ? 0.5 : 1 }]}
     >
       {loading ? <ActivityIndicator color={fg} /> : <Text style={{ color: fg, fontWeight: '700', fontSize: 16 }}>{title}</Text>}
-    </ScalePress>
+    </Press>
+  );
+}
+
+/** Тумблер настроек: щелчок вибрацией, свой для «вкл» и «выкл». */
+export function Toggle({ value, onChange, disabled, label }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean; label?: string }) {
+  const c = useColors();
+  return (
+    <Switch
+      value={value}
+      disabled={disabled}
+      onValueChange={(v) => {
+        onChange(v);
+        toggle(v); // после onChange: тумблер самой вибрации отзывается, когда её включили
+      }}
+      trackColor={{ true: c.accentFill, false: c.border }}
+      thumbColor="#fff"
+      ios_backgroundColor={c.border}
+      accessibilityLabel={label}
+    />
   );
 }
 
@@ -333,11 +331,11 @@ export function Row({
 }) {
   const c = useColors();
   return (
-    <Pressable
+    <RowPress
       onPress={onPress}
       disabled={!onPress}
       accessibilityRole={onPress ? 'button' : undefined}
-      style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.surface2 }]}
+      style={styles.row}
     >
       <View style={[styles.rowIcon, { backgroundColor: danger ? c.danger : (tint ?? c.accentFill) }]}>
         <Ionicons name={icon} size={17} color="#fff" />
@@ -347,7 +345,7 @@ export function Row({
       {right ?? (onPress ? <Ionicons name="chevron-forward" size={18} color={c.textMuted} /> : null)}
       {/* разделитель сверху от текста; у первой строки его срезает край карточки */}
       <View style={[styles.rowSep, { backgroundColor: c.border }]} />
-    </Pressable>
+    </RowPress>
   );
 }
 
@@ -423,9 +421,9 @@ export function SearchField({ value, onChange, placeholder, style }: { value: st
         accessibilityLabel={placeholder}
       />
       {value ? (
-        <Pressable onPress={() => onChange('')} hitSlop={10} accessibilityLabel="Очистить поиск">
+        <Press onPress={() => onChange('')} hitSlop={10} accessibilityLabel="Очистить поиск">
           <Ionicons name="close-circle" size={18} color={c.textMuted} />
-        </Pressable>
+        </Press>
       ) : null}
     </View>
   );
@@ -449,8 +447,10 @@ export function Segmented<K extends string>({ items, value, onChange }: { items:
       {items.map(([k, label]) => {
         const on = k === value;
         return (
-          <Pressable
+          <Press
             key={k}
+            haptic="none"
+            scaleTo={0.95}
             onPress={() => {
               if (!on) tick();
               onChange(k);
@@ -460,7 +460,7 @@ export function Segmented<K extends string>({ items, value, onChange }: { items:
             style={segStyles.item}
           >
             <Text style={{ color: on ? c.text : c.textMuted, fontWeight: on ? '700' : '500', fontSize: 14 }}>{label}</Text>
-          </Pressable>
+          </Press>
         );
       })}
     </View>

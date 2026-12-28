@@ -3,7 +3,8 @@ import { useSyncExternalStore } from 'react';
 import { Alert, Platform } from 'react-native';
 import type { Participant, Room } from 'livekit-client';
 import { api } from './api';
-import { audioSession, lk, lkUnavailable, playRemoteAudio, type TrackRef } from './lk';
+import { enterRoom, leaveRoom, onRoomData } from './callRoom';
+import { audioSession, getLk, lkReady, lkUnavailable, playRemoteAudio, warmLk, type TrackRef } from './lk';
 import {
   bindSystemCalls,
   sysActive,
@@ -97,10 +98,11 @@ const subscribe = (f: () => void) => {
 export const useCall = () => useSyncExternalStore(subscribe, () => state);
 export const getCall = () => state;
 
-export const callsAvailable = () => !!lk;
+export const callsAvailable = () => lkReady;
 export const isCallActive = () => state.phase !== 'idle' && state.phase !== 'ended';
 
 let myId = 0;
+export const getMyCallId = () => myId;
 export const isMine = (c: Call) => c.created_by.id === myId;
 /** Я ведущий: создал звонок или назначен host. */
 export const isHost = (c: Call) => isMine(c) || c.participants.some((p) => p.id === myId && p.role === 'host');
@@ -165,7 +167,7 @@ function onEvent(e: any) {
 /** Входящий: экран поверх приложения. Повтор события и мои же звонки с другого устройства — мимо. */
 function ring(c: Call) {
   if (state.call?.id === c.id) return update(c);
-  if (!lk || isMine(c) || isCallActive() || isOver(c) || c.status === 'scheduled' || c.my_state !== 'invited') return;
+  if (!lkReady || isMine(c) || isCallActive() || isOver(c) || c.status === 'scheduled' || c.my_state !== 'invited') return;
   begin({ phase: 'incoming', call: c, camera: c.video, speaker: c.video });
   arm(RING_MS, () => finish(null, 'unanswered'));
   // сокет обогнал пуш (или пуша нет — iOS без VoIP-пуша): системный экран показываем сами
@@ -176,6 +178,7 @@ function ring(c: Call) {
 
 /** «Принять» на системном экране — в т.ч. когда приложение было убито и ещё не знает о звонке. */
 async function answerFromSystem(id: string) {
+  warmLk(); // трубку уже сняли — готовим звук, не дожидаясь сервера
   if (state.call?.id === id) {
     if (state.phase === 'incoming') acceptCall();
     return;
@@ -218,7 +221,7 @@ async function resync() {
       if (state.call?.id !== id) return;
       if (isOver(call)) ended(call);
       else update(call);
-    } else if (!isCallActive() && lk) {
+    } else if (!isCallActive() && lkReady) {
       // открыли приложение, пока звонят: пуш пришёл, а сокет спал. Групповой звонок и конференция
       // звонят в статусе 'active' — их тоже ловим; повторного звона нет: через CALL_RING_TIMEOUT
       // сервер переводит невзявших из 'invited' в 'missed'. Условия — те же, что в ring().
@@ -266,10 +269,14 @@ function begin(patch: Partial<CallState>) {
   clearTimeout(timer);
   seq++;
   set({ ...IDLE, ...patch });
+  // Библиотеку обычно уже загрузил warmUp; звонок в первые секунды после запуска — сначала экран, потом
+  // она. На iOS — сразу: WebRTC должен быть готов раньше, чем CallKit включит звук.
+  if (Platform.OS === 'ios') warmLk();
+  else setTimeout(warmLk, 300);
 }
 
 function canCall() {
-  if (lk) return true;
+  if (lkReady) return true;
   Alert.alert('Звонки недоступны', lkUnavailable);
   return false;
 }
@@ -381,7 +388,7 @@ function connected() {
 }
 
 async function connectRoom(j: Joined, my: number) {
-  const LK = lk!;
+  const LK = getLk();
   audioOn = true;
   const system = sysActive();
   await audioSession.start(state.speaker, system);
@@ -392,6 +399,7 @@ async function connectRoom(j: Joined, my: number) {
   bind(r);
   await r.connect(j.url, j.token);
   if (my !== seq) return;
+  if (j.call.kind !== 'direct') enterRoom(j.call.id, r, j.call.kind === 'conference' && isHost(j.call));
   if (Platform.OS === 'web') r.startAudio().catch(() => {}); // автовоспроизведение — после жеста «Позвонить»/«Принять»
   // отказ в доступе не роняет звонок: слушать можно и без микрофона
   try {
@@ -416,7 +424,7 @@ async function cameraOn(r: Room) {
 }
 
 function bind(r: Room) {
-  const E = lk!.RoomEvent;
+  const E = getLk().RoomEvent;
   const re = () => {
     if (room === r) rebuild();
   };
@@ -431,6 +439,9 @@ function bind(r: Room) {
     E.LocalTrackUnpublished,
     E.ActiveSpeakersChanged,
   ].forEach((ev) => r.on(ev, re));
+  r.on(E.DataReceived, (payload, from, _kind, topic) => {
+    if (room === r) onRoomData(payload, from, topic);
+  });
   r.on(E.TrackSubscribed, (t) => playRemoteAudio(t, true));
   r.on(E.TrackUnsubscribed, (t) => playRemoteAudio(t, false));
   // собеседник вошёл в комнату — разговор начался, даже если call_updated потерялся
@@ -445,7 +456,7 @@ function bind(r: Room) {
   });
   r.on(E.Disconnected, (why) => {
     if (room !== r) return;
-    const D = lk!.DisconnectReason;
+    const D = getLk().DisconnectReason;
     // комнату удалил сервер — звонок кончился; тот же пользователь вошёл с другого устройства — разговор там
     finish(why === D.ROOM_DELETED ? 'Звонок завершён' : why === D.DUPLICATE_IDENTITY ? 'Звонок продолжен на другом устройстве' : 'Связь прервалась');
   });
@@ -460,9 +471,9 @@ const metaAvatar = (meta?: string) => {
 };
 
 function tileOf(p: Participant, local: boolean): Tile {
-  const cam = lk!.Track.Source.Camera;
+  const cam = getLk().Track.Source.Camera;
   const pub = p.getTrackPublication(cam);
-  const id = Number(p.identity);
+  const id = Number(p.identity) || 0; // у гостя без входа — «guest-…»
   const known = state.call?.participants.find((x) => x.id === id);
   return {
     key: p.identity,
@@ -489,6 +500,7 @@ function finish(reason: string | null, sys: Parameters<typeof sysDrop>[0] = 'rem
   sysDrop(sys);
   const r = room;
   room = null;
+  leaveRoom();
   if (r) {
     r.removeAllListeners();
     r.disconnect().catch(() => {});
@@ -531,7 +543,7 @@ export async function toggleCamera() {
 export async function flipCamera() {
   const front = !state.front;
   set({ front });
-  const t = room?.localParticipant.getTrackPublication(lk!.Track.Source.Camera)?.track;
+  const t = room?.localParticipant.getTrackPublication(getLk().Track.Source.Camera)?.track;
   await t?.restartTrack({ facingMode: front ? 'user' : 'environment' }).catch(() => set({ front: !front }));
 }
 

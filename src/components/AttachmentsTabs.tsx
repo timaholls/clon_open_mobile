@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, FlatList, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Linking, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Press, RowPress } from '@/components/Press';
 import { DownloadIndicator, Gallery, VideoModal, shareAttachment } from '@/components/media';
 import { NetImage } from '@/components/NetImage';
 import { AttachmentGridSkeleton, RowsSkeleton } from '@/components/Skeleton';
@@ -9,6 +10,7 @@ import { absUrl, api } from '@/lib/api';
 import { useCached } from '@/lib/cache';
 import { openChat } from '@/lib/nav';
 import { fmtDuration } from '@/lib/format';
+import { openOffice } from '@/lib/office';
 import { useColors } from '@/lib/theme';
 import type { ChatAttachmentItem } from '@/lib/types';
 
@@ -110,10 +112,10 @@ export function AttachmentsTabs({ path, header, footer, groups }: { path: string
     shareAttachment({ url: a.url, name: a.name, type: a.type }, a.id).catch((e) => Alert.alert('Не удалось открыть файл', e.message));
 
   const renderCell = (a: ChatAttachmentItem) => (
-    <Pressable
+    <Press
       key={a.id}
       unstable_pressDelay={100}
-      style={({ pressed }) => [styles.cell, { width: cell, height: cell }, pressed && { opacity: 0.7 }]}
+      style={[styles.cell, { width: cell, height: cell }]}
       onPress={() => (a.type === 'image' ? setImage(a) : setVideo(absUrl(a.url)))}
       accessibilityRole="imagebutton"
       accessibilityLabel={a.type === 'image' ? 'Фото' : 'Видео'}
@@ -128,15 +130,14 @@ export function AttachmentsTabs({ path, header, footer, groups }: { path: string
           {a.duration ? <Text style={styles.duration}>{fmtDuration(a.duration)}</Text> : null}
         </View>
       )}
-    </Pressable>
+    </Press>
   );
 
   const renderLine = ({ item: line }: { item: Line }) =>
     'group' in line ? (
-      <Pressable
-        unstable_pressDelay={100}
+      <RowPress
         onPress={() => openChat(line.group.id)}
-        style={({ pressed }) => [styles.row, { borderBottomColor: c.border }, pressed && { opacity: 0.7 }]}
+        style={[styles.row, { borderBottomColor: c.border }]}
       >
         <View style={[styles.icon, { backgroundColor: c.accentFill }]}>
           <Ionicons name="people" size={20} color="#fff" />
@@ -145,14 +146,13 @@ export function AttachmentsTabs({ path, header, footer, groups }: { path: string
           {line.group.title}
         </Text>
         <Ionicons name="chevron-forward" size={18} color={c.textMuted} />
-      </Pressable>
+      </RowPress>
     ) : 'cells' in line ? (
       <View style={styles.gridRow}>{line.cells.map(renderCell)}</View>
     ) : (
-      <Pressable
-        unstable_pressDelay={100}
-        onPress={() => (line.item.type === 'link' ? openLink(line.item.url) : share(line.item))}
-        style={({ pressed }) => [styles.row, { borderBottomColor: c.border }, pressed && { opacity: 0.7 }]}
+      <RowPress
+        onPress={() => (line.item.type === 'link' ? openLink(line.item.url) : openOffice(line.item, line.item.id) || share(line.item))}
+        style={[styles.row, { borderBottomColor: c.border }]}
       >
         <View style={[styles.icon, { backgroundColor: c.accentFill }]}>
           <Ionicons name={line.item.type === 'link' ? 'link' : 'document-text'} size={20} color="#fff" />
@@ -163,7 +163,7 @@ export function AttachmentsTabs({ path, header, footer, groups }: { path: string
           </Text>
           <Text style={{ color: c.textMuted, fontSize: 12 }}>{[line.item.sender_name, line.item.created_at].filter(Boolean).join(' · ')}</Text>
         </View>
-      </Pressable>
+      </RowPress>
     );
 
   return (

@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { memo, useDeferredValue, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Press, RowPress } from '@/components/Press';
 import { useTabBarSpace } from '@/components/GlassTabBar';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { Avatar, Empty, ErrorState, IconButton, LargeTitle, SearchField, useCollapsingTitle, useReveal } from '@/components/ui';
@@ -18,7 +19,7 @@ import type { UserShort } from '@/lib/types';
 const ContactRow = memo(function ContactRow({ u }: { u: UserShort }) {
   const c = useColors();
   return (
-    <Pressable onPress={() => openUser(u.id)} style={({ pressed }) => [styles.row, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}>
+    <RowPress onPress={() => openUser(u.id)} style={[styles.row, { borderBottomColor: c.border }]}>
       <Avatar size={46} url={u.avatar_url} thumb={u.avatar_thumb_url} letter={u.avatar_letter} seed={u.id} />
       <View style={{ flex: 1 }}>
         <Text style={{ color: c.text, fontSize: 16, fontWeight: '600' }} numberOfLines={1}>
@@ -28,18 +29,18 @@ const ContactRow = memo(function ContactRow({ u }: { u: UserShort }) {
           {u.department}
         </Text>
       </View>
-      <Pressable onPress={() => openDm(u.id)} hitSlop={10} accessibilityLabel={`Написать ${u.full_name}`}>
+      <Press onPress={() => openDm(u.id)} hitSlop={10} accessibilityLabel={`Написать ${u.full_name}`}>
         <Ionicons name="chatbubble-outline" size={22} color={c.accent} />
-      </Pressable>
+      </Press>
       {/* без сборки с LiveKit (Expo Go) startCall сам объяснит, что звонки недоступны */}
-      <Pressable
+      <Press
         onPress={() => startCall({ user_id: u.id }, false, { name: u.full_name || u.username, avatar: u.avatar_thumb_url || u.avatar_url })}
         hitSlop={10}
         accessibilityLabel={`Позвонить ${u.full_name}`}
       >
         <Ionicons name="call-outline" size={22} color={c.accent} />
-      </Pressable>
-    </Pressable>
+      </Press>
+    </RowPress>
   );
 });
 

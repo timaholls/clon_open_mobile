@@ -1,11 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { memo, useMemo, useState } from 'react';
-import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Press, RowPress } from '@/components/Press';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { Avatar, ErrorState } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useCached } from '@/lib/cache';
-import { tap, useStableCallback } from '@/lib/hooks';
+import { tap } from '@/lib/haptics';
+import { useStableCallback } from '@/lib/hooks';
 import { useColors } from '@/lib/theme';
 import type { UserShort } from '@/lib/types';
 
@@ -17,7 +19,7 @@ export const fetchUsers = () =>
 const UserRow = memo(function UserRow({ u, on, onToggle }: { u: UserShort; on: boolean; onToggle: (u: UserShort) => void }) {
   const c = useColors();
   return (
-    <Pressable onPress={() => onToggle(u)} unstable_pressDelay={100} style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
+    <RowPress onPress={() => onToggle(u)} style={styles.row}>
       <Avatar size={44} url={u.avatar_url} thumb={u.avatar_thumb_url} letter={u.avatar_letter} seed={u.id} />
       <View style={{ flex: 1 }}>
         <Text style={{ color: c.text, fontWeight: '600' }} numberOfLines={1}>
@@ -28,7 +30,7 @@ const UserRow = memo(function UserRow({ u, on, onToggle }: { u: UserShort; on: b
         </Text>
       </View>
       <Ionicons name={on ? 'checkmark-circle' : 'ellipse-outline'} size={24} color={on ? c.accent : c.textMuted} />
-    </Pressable>
+    </RowPress>
   );
 });
 
@@ -40,14 +42,14 @@ const DeptChip = memo(function DeptChip({ name, picked, total, onPress }: { name
   const all = picked === total;
   const some = picked > 0 && !all;
   return (
-    <Pressable
+    <Press
+      haptic="none"
       onPress={() => onPress(name)}
       accessibilityRole="button"
       accessibilityLabel={`${all ? 'Снять' : 'Выбрать'} отдел ${name}: ${picked} из ${total}`}
-      style={({ pressed }) => [
+      style={[
         styles.chip,
         { borderColor: all || some ? c.accent : c.border, backgroundColor: all ? c.accentFill : some ? c.accent + '22' : c.surface },
-        pressed && { opacity: 0.7 },
       ]}
     >
       <Ionicons name={all ? 'checkmark-circle' : some ? 'remove-circle' : 'people-outline'} size={16} color={all ? '#fff' : some ? c.accent : c.textMuted} />
@@ -55,7 +57,7 @@ const DeptChip = memo(function DeptChip({ name, picked, total, onPress }: { name
         {name}
       </Text>
       <Text style={{ color: all ? '#fff' : c.textMuted, fontSize: 12, fontVariant: ['tabular-nums'] }}>{some ? `${picked}/${total}` : total}</Text>
-    </Pressable>
+    </Press>
   );
 });
 

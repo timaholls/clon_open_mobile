@@ -53,6 +53,7 @@ reactions:[{emoji,count,includes_me}], read_by_users?, album_id:string|null, is_
 `album_id` — общий id фото/видео одной пачки (см. «Альбомы» ниже); `is_sticker: true` — вложение-стикер
 (`type: image`, `content: ''`, `preview_url: null` — показывать `url`, у PNG/WebP прозрачность). У отозванных
 `album_id: null, is_sticker: false`.
+`checklist` — карточка чек-листа (у `attachment.type = checklist`): `{id,title,chat_id,assignee_*,progress_percent,done_count,total_count,items:[{id,task,description,due_date,is_done,done_by_name,assignee_*,can_toggle}],can_manage}`; `is_notice: true` — от служебного отправителя; `line_client_id` — обращение в подразделение.
 `service: object|null` — служебное сообщение (сервер, `messenger/service_messages.py`); `content` уже
 содержит тот же смысл текстом, так что без поддержки оно выглядит обычным сообщением.
 - `{type: "call", call_id, kind: "direct"|"group", video, status: "ended"|"missed"|"declined"|"cancelled",
@@ -108,7 +109,7 @@ URL файлов — абсолютные S3 (публичные); без S3 —
 
 | Метод и путь | Тело / query | Ответ |
 |---|---|---|
-| GET `user-chats/` | `limit`(40), `offset`, `nocache=1`, `archived=only\|exclude`, `sort=activity\|unread\|name` | `{chats, total, has_more}`; с `archived=exclude` ещё `archived_count` (чатов в архиве) и `archived_unread` (из них с непрочитанными) |
+| GET `user-chats/` | `limit`(40), `offset`, `nocache=1`, `archived=only\|exclude`, `sort=activity\|unread\|name`, `system=exclude` (без служебных чатов и обращений в моё подразделение) | `{chats, total, has_more}`; с `archived=exclude` ещё `archived_count` (чатов в архиве) и `archived_unread` (из них с непрочитанными) |
 | POST `chat/<chat_id>/archive/` | `{archived: bool}` (строго bool, иначе 400) | `{success, archived}`; 403 — не участник |
 | GET `stickers/` | — | `{packs:[{id,title,stickers:[{id,url,emoji,width,height}]}]}` — только включённые непустые наборы (наполняются в админке) |
 | GET `gifs/` | `q` (пусто — популярные), `pos` (= `next` прошлой страницы) | `{enabled, results:[{id, preview_url, width, height}], next:string\|null}`; без ключа Tenor на сервере `{enabled:false, results:[], next:null}` — кнопку GIF прятать. 24 за страницу, кэш 10 мин; сбой Tenor — пустые `results` |
@@ -125,11 +126,19 @@ URL файлов — абсолютные S3 (публичные); без S3 —
 | POST `message/<id>/delete-for-everyone/` | — (свои, в течение часа) | `{success}` |
 | POST `message/<id>/reaction/` | `{emoji}` (то же/пусто — снять) | `{reactions}` |
 | GET `message/<id>/download/` | — | файл с исходным именем |
+| GET `/messenger/office/<id>/` | подпись как у API, `Accept: text/html` | страница ONLYOFFICE: документ — JSON в `<script id="kf-onlyoffice-config">`, рядом адрес `api.js`. Не Word/Excel/презентация или просмотр не настроен — переадресация на файл |
 | POST `mark-messages-read/<chat_id>/` | — | `{marked_count}` |
 | GET `group-own-read-state/<chat_id>/` | — | `{statuses:{msg_id:bool}}` |
 | POST `chat/<chat_id>/pin/` | — (переключает) | `{is_pinned}` |
 | POST `mute-chat/<chat_id>/` | `{mute: bool}` | `{is_muted}` |
-| GET `search-users/` | `q` (≥2) | `{users[], chats[]}` |
+| GET `search-users/` | `q` (≥2) | `{users[], chats[], lines:[{subdivision:{id,name}, shared_chat, shared_chat_id, lines:[{department\|null, title, on_shift, mine}]}]}` |
+| GET `notices/` | `before_id` | `{items:[{id,chat_id,sender,text,url,file:{name,url}\|null,created_at,is_read}], has_more, unread}`, по 50, новые первыми |
+| POST `notices/read/` | `{ids?}` (≤50; без них — последние 50) | `{success, marked, unread}` |
+| GET `lines/` | — | «Чаты подразделения»: `{lines:[{key,subdivision,department\|null,title,full_title,waiting,threads:[{chat_id,title,client:{id,name,avatar_*},last:{text,at,by_staff,sender},waiting}]}], waiting}` |
+| POST `lines/open/` | `{subdivision_id, department_id\|null, shared?: true}` | `{chat_id\|null, title}`; `null` — чата ещё нет, его создаст `send-message` с `line_subdivision_id`, `line_department_id?`, `line_shared?` вместо адресата |
+| POST `group/<chat_id>/checklists/create/` | `{title, assignee_id\|null, items:[{task, description, due_date: ГГГГ-ММ-ДД\|null, assignee_id\|null}]}` (создатель/админ) | `{checklist, group_message_id, dm_message_id}` |
+| GET `checklist/<id>/`; POST `checklist/<id>/update/` (то же тело, все поля необязательны; с `items` пункты создаются заново — отметки пропадают, без `items` пункты не трогаются), `checklist/<id>/delete/` | | `{checklist, events}` / `{checklist}` / `{success}` |
+| POST `checklist/<id>/item/<item_id>/toggle/` | `{done: bool}` | `{checklist}`; 403 — не ответственный и не админ |
 | GET `all-users/` | — | `{users:[{id,full_name,username,department,avatar_letter,avatar_url}]}` |
 | GET `user-profile/<user_id>/` | — | `{…, activity_label, dm_chat_id, shared_groups}` |
 | POST `create-group/` | `{title, description, participants:[ids]}` | `{chat:{id,…}}` |
@@ -220,7 +229,10 @@ Android-канал `chatcom_messages`.
 счётчик непрочитанных чата), в комнату не идёт; ничего нового не прочитано — не приходит.
 `message_edited {chat_id,message_id,content,edited_at}`, `message_revoked {chat_id,message_id}`,
 `messages_timed_out {chat_id,message_ids}`, `message_reactions_updated {chat_id,message_id,reactions:[{emoji,count,reacted_user_ids}]}`,
-`new_chat_created`, `group_chat_destroyed {chat_id}`,
+`checklist_updated {chat_id, checklist_id, group_message_id, dm_message_id, dm_chat_id}` (карточку запросить: права у
+каждого свои), `checklist_deleted {group_chat_id, group_message_id, dm_message_id, dm_chat_id}`,
+`reaction_notification {chat_id, message_id, user_id, emoji, preview, created_at}` — автору сообщения: чат поднимается
+с `preview`, `new_chat_created`, `group_chat_destroyed {chat_id}`,
 `group_info_updated {chat_id, title, description, avatar_url, avatar_thumb_url}`,
 `chat_typing {chat_id,user_id,user_name,typing}` — «печатает…» для списка чатов: приходит всем
 участникам чата, кроме печатающего, где бы они ни были (у открывших чат — вместе с `typing`),
@@ -303,6 +315,15 @@ metadata = `{"avatar": avatar_thumb_url}` (относительный путь �
   уведомление `call_<id>` и звонилку;
 - запланированная конференция: `{title:"Конференция запланирована", body:"«<название>» — дд.мм чч:мм"}`,
   канал `chatcom_messages`, тег `call_<id>`, `data {type:"conference", call_id, title, body}`.
+
+### Чат звонка и гости (`messenger/call_room.py`)
+
+Только групповой звонок и конференция. GET `calls/<id>/chat/` → `{messages:[{id,text,created_at,author:{id,identity,name,guest}}]}`,
+POST `{text}` (≤2000) → `{message}`. Сервер другим не рассылает: отправитель шлёт `{"m": message}` каналом данных
+LiveKit, topic `chat`, reliable; имя автора у получателя — из LiveKit, а не из присланного.
+Организатору конференции: GET `calls/<id>/guests/` → `{link, guests:[{id,name,state: waiting|admitted|denied,since}]}`
+(событий нет — опрос), POST `calls/<id>/guests/<gid>/admit|deny/`; `deny` впущенному — удалить. В комнате гость —
+участник с identity `guest-<gid>`.
 
 ### Системный экран звонка (CallKit / Android Telecom)
 

@@ -2,10 +2,11 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Application from 'expo-application';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { router } from 'expo-router';
-import { Alert, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Press } from '@/components/Press';
 import { useTabBarSpace } from '@/components/GlassTabBar';
-import { Avatar, Card, IconButton, Row, SectionLabel, useCollapsingTitle } from '@/components/ui';
+import { Avatar, Card, IconButton, Row, SectionLabel, Toggle, useCollapsingTitle } from '@/components/ui';
 import Animated from 'react-native-reanimated';
 import { canUseLock } from '@/components/AppLock';
 import { useAuth } from '@/lib/auth';
@@ -70,7 +71,7 @@ export default function Settings() {
           <IconButton name={dark ? 'sunny-outline' : 'moon-outline'} label="Сменить тему" onPress={() => s.update({ theme: dark ? 'light' : 'dark' })} />
         </View>
 
-        <Pressable onPress={() => router.navigate('/profile')}>
+        <Press onPress={() => router.navigate('/profile')}>
           <Card>
             <View style={styles.profile}>
               <Avatar size={56} url={user?.avatar_url} letter={name[0]} seed={user?.id} />
@@ -85,7 +86,7 @@ export default function Settings() {
               <Ionicons name="chevron-forward" size={18} color={c.textMuted} />
             </View>
           </Card>
-        </Pressable>
+        </Press>
 
         <SectionLabel>Ваше пространство</SectionLabel>
         <Card>
@@ -108,12 +109,12 @@ export default function Settings() {
           <Row
             icon="volume-high-outline" tint="#ec4899"
             label="Звук, пока приложение открыто"
-            right={<Switch value={s.sound} onValueChange={(v) => s.update({ sound: v })} trackColor={{ true: c.accentFill }} />}
+            right={<Toggle value={s.sound} onChange={(v) => s.update({ sound: v })} />}
           />
           <Row
             icon="phone-portrait-outline" tint="#f59e0b"
             label="Вибрация при нажатиях"
-            right={<Switch value={s.vibration} onValueChange={(v) => s.update({ vibration: v })} trackColor={{ true: c.accentFill }} />}
+            right={<Toggle value={s.vibration} onChange={(v) => s.update({ vibration: v })} />}
           />
           {/* фоновые уведомления рисует система по каналу Android / настройкам iOS — переключатели выше их не трогают */}
           {Platform.OS !== 'web' ? (
@@ -127,7 +128,7 @@ export default function Settings() {
             icon="speedometer-outline"
             tint="#f97316"
             label="Упрощённая графика"
-            right={<Switch value={s.lite} onValueChange={(v) => s.update({ lite: v })} trackColor={{ true: c.accentFill }} />}
+            right={<Toggle value={s.lite} onChange={(v) => s.update({ lite: v })} />}
           />
         </Card>
         <Text style={{ color: c.textMuted, fontSize: 12, marginTop: 8, marginHorizontal: 16 }}>
@@ -136,11 +137,11 @@ export default function Settings() {
 
         <SectionLabel>Безопасность</SectionLabel>
         <Card>
-          <Row icon="finger-print-outline" tint="#15803d" label="Вход по Face ID / отпечатку" right={<Switch value={s.lock} onValueChange={toggleLock} trackColor={{ true: c.accentFill }} />} />
+          <Row icon="finger-print-outline" tint="#15803d" label="Вход по Face ID / отпечатку" right={<Toggle value={s.lock} onChange={toggleLock} />} />
           <Row
             icon="save-outline" tint="#0284c7"
             label="Хранить переписку на устройстве"
-            right={<Switch value={s.diskCache} onValueChange={toggleDisk} trackColor={{ true: c.accentFill }} />}
+            right={<Toggle value={s.diskCache} onChange={toggleDisk} />}
           />
         </Card>
         <Text style={{ color: c.textMuted, fontSize: 12, marginTop: 8 }}>

@@ -3,12 +3,14 @@ import { useRef, useState } from 'react';
 import { View } from 'react-native';
 import { GlassTabBar, type TabItem, type TabKey } from '@/components/GlassTabBar';
 import { useChatsSelector } from '@/lib/chats';
+import { useLowMotion } from '@/lib/motion';
 import { useColors } from '@/lib/theme';
 
 const HREF = { index: '/(tabs)', calls: '/(tabs)/calls', contacts: '/(tabs)/contacts', settings: '/(tabs)/settings' } as const;
 
 export default function TabsLayout() {
   const c = useColors();
+  const still = useLowMotion();
   // подписка на число, а не на весь список: вкладки не перерисовываются на каждое событие чатов
   const unread = useChatsSelector((s) => s.chats.reduce((n, ch) => n + (ch.is_muted ? 0 : ch.unread_count), 0));
   const [active, setActive] = useState<TabKey>('index');
@@ -44,7 +46,13 @@ export default function TabsLayout() {
               },
             };
           }}
-          screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: c.bg } }}
+          screenOptions={{
+            headerShown: false,
+            sceneStyle: { backgroundColor: c.bg },
+            // экран чуть сдвигается в сторону выбранной вкладки — вслед за линзой панели
+            animation: still ? 'none' : 'shift',
+            transitionSpec: { animation: 'timing', config: { duration: 190 } },
+          }}
         >
           <Tabs.Screen name="index" options={{ title: 'Чаты' }} />
           <Tabs.Screen name="calls" options={{ title: 'Звонки' }} />

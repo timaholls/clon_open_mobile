@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import { memo, useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { ActivityIndicator, Platform, Pressable, RefreshControl, Share, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, RefreshControl, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Press, RowPress } from '@/components/Press';
 import { useTabBarSpace } from '@/components/GlassTabBar';
 import { RowsSkeleton } from '@/components/Skeleton';
 import { Avatar, Button, Empty, ErrorState, IconButton, LargeTitle, Segmented, useCollapsingTitle, useReveal } from '@/components/ui';
@@ -162,7 +163,7 @@ const HistoryRow = memo(function HistoryRow({ call, me }: { call: Call; me: numb
   };
 
   return (
-    <Pressable onPress={again} style={({ pressed }) => [styles.row, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}>
+    <RowPress onPress={again} style={[styles.row, { borderBottomColor: c.border }]}>
       {direct ? (
         <Avatar size={46} url={other.avatar_thumb_url} thumb={other.avatar_thumb_url} letter={other.name[0]} seed={other.id} />
       ) : (
@@ -185,7 +186,7 @@ const HistoryRow = memo(function HistoryRow({ call, me }: { call: Call; me: numb
         </View>
       </View>
       <Ionicons name={call.video ? 'videocam-outline' : 'call-outline'} size={22} color={c.accent} />
-    </Pressable>
+    </RowPress>
   );
 });
 
@@ -259,14 +260,14 @@ const ConferenceRow = memo(function ConferenceRow({ call, c }: { call: Call; c: 
         </Text>
       </View>
       <IconButton name="share-outline" label={`Поделиться ссылкой: ${title}`} onPress={share} />
-      <Pressable
+      <Press
         onPress={join}
         accessibilityRole="button"
         accessibilityLabel={`Войти: ${title}`}
-        style={({ pressed }) => [styles.join, { backgroundColor: c.accentFill, opacity: pressed ? 0.8 : 1 }]}
+        style={[styles.join, { backgroundColor: c.accentFill }]}
       >
         <Text style={{ color: c.onAccent, fontWeight: '700' }}>Войти</Text>
-      </Pressable>
+      </Press>
     </View>
   );
 });

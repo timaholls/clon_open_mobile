@@ -3,14 +3,15 @@ import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Press, RowPress } from '@/components/Press';
 import { AttachmentsTabs } from '@/components/AttachmentsTabs';
 import { ChatQuickActions } from '@/components/ChatQuickActions';
 import { Gallery } from '@/components/media';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { Bone, RowsSkeleton, Skeleton } from '@/components/Skeleton';
-import { Avatar, Button, Card, ErrorState, Row, ScreenHeader, SectionLabel, Sheet, type SheetAction, AVATAR_IN, DIALOG_IN } from '@/components/ui';
+import { Avatar, Button, Card, ErrorState, Row, ScreenHeader, SectionLabel, Sheet, type SheetAction, AVATAR_IN, DIALOG_IN, Toggle } from '@/components/ui';
 import Animated from 'react-native-reanimated';
 import { UserList } from '@/components/UserPicker';
 import { absUrl, api, formFile } from '@/lib/api';
@@ -263,9 +264,9 @@ export default function GroupInfo() {
         title="Группа"
         right={
           info && canManage ? (
-            <Pressable onPress={() => setEdit({ title: info.chat_title, description: info.chat_description || '' })} hitSlop={10}>
+            <Press onPress={() => setEdit({ title: info.chat_title, description: info.chat_description || '' })} hitSlop={10}>
               <Text style={{ color: c.accent, fontWeight: '600' }}>Изменить</Text>
-            </Pressable>
+            </Press>
           ) : null
         }
       />
@@ -279,7 +280,7 @@ export default function GroupInfo() {
               <View style={{ alignItems: 'center' }}>
                 {/* создатель и админ — меню (открыть, сменить, удалить); остальные — сразу фото на весь экран */}
                 <Animated.View entering={AVATAR_IN}>
-                <Pressable
+                <Press
                   onPress={canManage ? () => setAvatarMenu(true) : avatarUrl ? () => setPhoto(true) : undefined}
                   disabled={!canManage && !avatarUrl}
                   accessibilityLabel="Фото группы"
@@ -290,7 +291,7 @@ export default function GroupInfo() {
                       <Ionicons name="camera" size={16} color="#fff" />
                     </View>
                   ) : null}
-                </Pressable>
+                </Press>
                 </Animated.View>
                 <Text style={[styles.name, { color: c.text }]}>{title}</Text>
                 {info ? (
@@ -320,11 +321,7 @@ export default function GroupInfo() {
                       icon="people-outline"
                       label="Удалять у всех"
                       right={
-                        <Switch
-                          value={!!info.group_auto_delete_for_all}
-                          onValueChange={(v) => setAutoDelete(autoKey, v)}
-                          trackColor={{ true: c.accentFill }}
-                        />
+                        <Toggle value={!!info.group_auto_delete_for_all} onChange={(v) => setAutoDelete(autoKey, v)} />
                       }
                     />
                   ) : null}
@@ -338,11 +335,10 @@ export default function GroupInfo() {
               {!info ? <RowsSkeleton count={5} avatar={40} rowStyle={styles.member} /> : null}
               {/* порциями: в группе на сотни человек все строки разом открывали экран с задержкой */}
               {sorted.slice(0, membersShown).map((m) => (
-                <Pressable
+                <RowPress
                   key={m.id}
                   onPress={() => setMember(m)}
-                  unstable_pressDelay={100}
-                  style={({ pressed }) => [styles.member, { borderBottomColor: c.border }, pressed && { opacity: 0.7 }]}
+                  style={[styles.member, { borderBottomColor: c.border }]}
                 >
                   <Avatar size={40} url={m.avatar_url} thumb={m.avatar_thumb_url} letter={m.avatar_letter} online={m.is_online} seed={m.id} />
                   <View style={{ flex: 1 }}>
@@ -355,7 +351,7 @@ export default function GroupInfo() {
                     </Text>
                   </View>
                   {ROLE[m.role] ? <Text style={{ color: c.accent, fontSize: 12 }}>{ROLE[m.role]}</Text> : null}
-                </Pressable>
+                </RowPress>
               ))}
               {sorted.length > membersShown ? (
                 <Row icon="chevron-down-outline" label={`Показать ещё (${sorted.length - membersShown})`} onPress={() => setMembersShown((n) => n + MEMBERS_PAGE)} />

@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
-import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Modal, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Press, RowPress } from '@/components/Press';
 import { ChatAvatar, chatTitle } from '@/components/ChatRow';
 import { api } from '@/lib/api';
 import { loadChats, useChats } from '@/lib/chats';
@@ -75,9 +76,9 @@ export function ChatPicker({ visible, title, onPick, onClose }: { visible: boole
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
         <View style={styles.head}>
           <Text style={{ color: c.text, fontSize: 20, fontWeight: '800', flex: 1 }}>{title}</Text>
-          <Pressable onPress={onClose} hitSlop={10} accessibilityLabel="Закрыть">
+          <Press onPress={onClose} hitSlop={10} accessibilityLabel="Закрыть">
             <Ionicons name="close" size={26} color={c.text} />
-          </Pressable>
+          </Press>
         </View>
         <TextInput
           value={q}
@@ -95,19 +96,18 @@ export function ChatPicker({ visible, title, onPick, onClose }: { visible: boole
           onEndReached={() => hasMore && !needle && loadChats(true)}
           onEndReachedThreshold={0.5}
           renderItem={({ item }) => (
-            <Pressable
+            <RowPress
               onPress={() => {
                 onPick(item);
                 setQ('');
               }}
-              unstable_pressDelay={100}
-              style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}
+              style={styles.row}
             >
               <ChatAvatar chat={item} size={44} />
               <Text style={{ color: c.text, fontSize: 16, fontWeight: '600', flex: 1 }} numberOfLines={1}>
                 {chatTitle(item)}
               </Text>
-            </Pressable>
+            </RowPress>
           )}
         />
       </SafeAreaView>

@@ -138,6 +138,31 @@ export async function api<T = any>(path: string, opts: Options = {}): Promise<T>
   return data as T;
 }
 
+/** Страница сайта текстом (просмотр документов). Сервер отдал не страницу, а файл — null. */
+export async function fetchPage(path: string): Promise<string | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 30_000);
+  try {
+    const res = await fetch(`${getServer()}${path}`, { headers: { Accept: 'text/html', ...signHeaders('GET', path) }, credentials: 'include', signal: ctrl.signal }).catch(() => {
+      throw new ApiError(ctrl.signal.aborted ? 'Сервер не ответил. Проверьте соединение' : 'Нет соединения с сервером', 0);
+    });
+    if (res.url.includes('/login/')) {
+      onAuthLost();
+      throw new AuthError('Сессия истекла');
+    }
+    if (res.url.includes('/technical-works/')) throw new ApiError('На сервере технические работы', 503);
+    if (!(res.headers.get('content-type') || '').includes('text/html')) {
+      ctrl.abort(); // файл целиком здесь не нужен
+      return null;
+    }
+    const text = await res.text();
+    if (!res.ok) throw failed(new ApiError(res.status === 404 && text.length < 200 ? text : `Ошибка сервера (${res.status})`, res.status), { method: 'GET', path });
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** S3 отдаёт абсолютные URL, без S3 — относительные /media/...; file:// — локальный файл до отправки. */
 export const absUrl = (url?: string | null) =>
   !url ? '' : /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `${getServer()}${url}`;

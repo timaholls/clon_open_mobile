@@ -3,6 +3,8 @@ import { AppState } from 'react-native';
 import { api } from './api';
 import { MSG_CACHE_LIMIT, getCached, readCached, setCached } from './cache';
 import { previewOf } from './format';
+import { lineMessage, loadLines, resetLines } from './lines';
+import { loadNotices, refreshNoticesSoon, resetNotices } from './notices';
 import type { ChatItem, Message } from './types';
 import { socket } from './ws';
 
@@ -25,12 +27,13 @@ type State = {
 const EMPTY: State = { chats: [], total: null, loading: false, hasMore: false, error: null, loaded: false, archivedCount: 0, archivedUnread: 0 };
 let state: State = EMPTY;
 const subs = new Set<() => void>();
-const set = (patch: Partial<State>) => {
+/** disk = false — «печатает…» и «в сети»: приходят часто, а на диске всё равно устарели бы. */
+const set = (patch: Partial<State>, disk = true) => {
   state = { ...state, ...patch };
   // на диск — только серверный список (с правками сокета), не поднятый с диска и не сброшенный
   // «печатает…» — живое состояние, на диск не пишем (иначе после перезапуска висело бы)
   // 100, а не страница: у недавних чатов есть снимок переписки (msg_<id>) — их можно открыть без сети
-  if (patch.chats && state.loaded) setCached('chats', state.chats.slice(0, 100).map(({ typing, ...c }) => c));
+  if (disk && patch.chats && state.loaded) setCached('chats', state.chats.slice(0, 100).map(({ typing, ...c }) => c));
   subs.forEach((f) => f());
 };
 
@@ -65,8 +68,9 @@ export async function loadChats(more = false) {
     // nocache: кэш списка не сбрасывается на «прочитано» — иначе висят старые счётчики
     const r = await api<{ chats: ChatItem[]; has_more: boolean; total?: number; archived_count?: number; archived_unread?: number }>(
       '/messenger/api/user-chats/',
+      // system=exclude — без служебных чатов (они под колокольчиком) и обращений в подразделение;
       // порядок — на сервере: иначе страницы «поехали» бы относительно клиентской сортировки
-      { query: { limit, offset, nocache: 1, archived: 'exclude', sort: 'unread' } },
+      { query: { limit, offset, nocache: 1, archived: 'exclude', sort: 'unread', system: 'exclude' } },
     );
     if (g !== gen) return;
     // открытый чат прочитан: ответ мог собраться до того, как сервер записал mark_read, — иначе
@@ -135,7 +139,7 @@ export function patchChat(id: number, patch: Partial<ChatItem>) {
   if (patch.unread_count === 0 && cur.unread_count > 0) sticky.add(id); // прочитали — пока на месте
   const chats = state.chats.map((c) => (c.id === id ? { ...c, ...patch } : c));
   // «печатает…» приходит часто — без пересортировки всего списка на каждое событие
-  set({ chats: keys.some((k) => ORDER_KEYS.includes(k)) ? sortChats(chats) : chats });
+  set({ chats: keys.some((k) => ORDER_KEYS.includes(k)) ? sortChats(chats) : chats }, keys.some((k) => k !== 'typing'));
 }
 
 export function removeChat(id: number) {
@@ -154,6 +158,9 @@ export function applyMessage(m: Message, muted = false) {
   sticky.delete(Number(m.chat_id)); // новое сообщение — чат встаёт туда, где ему место
   const chatId = Number(m.chat_id);
   if (!chatId) return;
+  // не чаты списка: служебные — под колокольчик, обращения в моё подразделение — в свой блок
+  if (m.is_notice) return refreshNoticesSoon();
+  if (lineMessage(chatId, m.line_client_id, myId)) return;
   const chat = state.chats.find((c) => c.id === chatId);
   if (!chat) {
     // Тихое уведомление о чате, которого нет в списке, — это архивный чат без звука (из архива он
@@ -225,8 +232,19 @@ export function initChatsSync(userId: number) {
       case 'group_member_added': // состав или название группы поменялись
       case 'group_member_removed':
       case 'group_info_updated':
+        loadChats();
+        break;
       case 'resync':
         loadChats();
+        loadLines();
+        loadNotices();
+        break;
+      case 'reaction_notification':
+        // на моё сообщение отреагировали: чат поднимается с «Анна: ❤️ на «текст»», как на сайте
+        patchChat(Number(e.chat_id), {
+          last_message: { content: e.preview, created_at: e.created_at, is_own: false, has_attachment: false, attachment: null },
+          last_activity: e.created_at,
+        });
         break;
       case 'chat_typing': {
         // «печатает…» в списке, даже когда чат не открыт; гасим сами — событие «перестал» может не прийти
@@ -239,14 +257,19 @@ export function initChatsSync(userId: number) {
         break;
       }
       case 'presence':
-        // «в сети» без перезагрузки: у личных чатов с этим человеком
-        set({
-          chats: state.chats.map((c): ChatItem => {
-            const u = c.other_user;
-            if (!u || u.id !== e.user_id) return c;
-            return { ...c, other_user: { ...u, status: e.online ? 'Online' : 'Offline', last_seen: e.online ? null : (e.last_seen ?? u.last_seen) } };
-          }),
-        });
+        // «в сети» без перезагрузки: у личных чатов с этим человеком. Нет таких — список не трогаем:
+        // событие приходит обо всех, и каждое перерисовывало бы экраны впустую
+        if (!state.chats.some((c) => c.other_user?.id === e.user_id)) break;
+        set(
+          {
+            chats: state.chats.map((c): ChatItem => {
+              const u = c.other_user;
+              if (!u || u.id !== e.user_id) return c;
+              return { ...c, other_user: { ...u, status: e.online ? 'Online' : 'Offline', last_seen: e.online ? null : (e.last_seen ?? u.last_seen) } };
+            }),
+          },
+          false,
+        );
         break;
       case 'group_chat_destroyed':
         removeChat(e.chat_id);
@@ -259,6 +282,8 @@ export function resetChats() {
   gen++;
   reloadQueued = false;
   lastSeenId.clear();
+  resetLines();
+  resetNotices();
   set(EMPTY);
 }
 
@@ -275,7 +300,28 @@ const subscribe = (f: () => void) => {
     subs.delete(f);
   };
 };
-export const useChats = () => useSyncExternalStore(subscribe, () => state);
+const HIDDEN_MS = 1000;
+/** Подписка скрытого экрана: пачка событий — одна перерисовка, не чаще раза в секунду. */
+export const subscribeHidden = (f: () => void) => {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const later = () => {
+    t ??= setTimeout(() => {
+      t = undefined;
+      f();
+    }, HIDDEN_MS);
+  };
+  subs.add(later);
+  return () => {
+    clearTimeout(t);
+    subs.delete(later);
+  };
+};
+/**
+ * hidden — экран под другим (чат открыт поверх списка) или на соседней вкладке: рисовать его на каждое
+ * событие незачем, это отнимало кадры у открытого чата. Не замораживаем совсем: при свайпе «назад» список
+ * виден ещё до возврата. Вернулись — свежее состояние сразу.
+ */
+export const useChats = (hidden = false) => useSyncExternalStore(hidden ? subscribeHidden : subscribe, () => state);
 /** Перерисовка только когда меняется выбранное (примитив или тот же объект), а не на любое событие списка. */
 export const useChatsSelector = <T>(sel: (s: State) => T) => useSyncExternalStore(subscribe, () => sel(state));
 export const getChat = (id: number) => state.chats.find((c) => c.id === id);

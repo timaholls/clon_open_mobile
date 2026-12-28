@@ -1,8 +1,9 @@
 import { router, useNavigation } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Button, ScreenHeader } from '@/components/ui';
+import { Press } from '@/components/Press';
+import { Button, ScreenHeader, Toggle } from '@/components/ui';
 import { UserList } from '@/components/UserPicker';
 import { api } from '@/lib/api';
 import { callsAvailable, joinCall } from '@/lib/calls';
@@ -82,7 +83,7 @@ export default function NewConference() {
         <TextInput style={input} value={title} onChangeText={setTitle} placeholder="Название, например «Планёрка»" placeholderTextColor={c.textMuted} maxLength={200} />
         <View style={[styles.switchRow, { backgroundColor: c.surface, borderColor: c.border }]}>
           <Text style={{ flex: 1, color: c.text, fontSize: 16 }}>С видео</Text>
-          <Switch value={video} onValueChange={setVideo} trackColor={{ true: c.accentFill }} />
+          <Toggle value={video} onChange={setVideo} />
         </View>
         <Text style={[styles.label, { color: c.textMuted }]}>Когда</Text>
       </View>
@@ -90,15 +91,15 @@ export default function NewConference() {
         {PRESETS.map((p) => {
           const on = p.key === when;
           return (
-            <Pressable
+            <Press
               key={p.key}
               onPress={() => setWhen(p.key)}
               accessibilityRole="radio"
               accessibilityState={{ selected: on }}
-              style={({ pressed }) => [styles.chip, { backgroundColor: on ? c.accentFill : c.surface2, opacity: pressed ? 0.75 : 1 }]}
+              style={[styles.chip, { backgroundColor: on ? c.accentFill : c.surface2 }]}
             >
               <Text style={{ color: on ? c.onAccent : c.text, fontWeight: '600' }}>{p.label}</Text>
-            </Pressable>
+            </Press>
           );
         })}
       </ScrollView>

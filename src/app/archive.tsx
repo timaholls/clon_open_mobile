@@ -70,6 +70,8 @@ export default function Archive() {
               // перескакивают; при «Уменьшении движения» в системе — без анимации
               itemLayoutAnimation={ROW_MOVE}
               skipEnteringExitingAnimations
+              windowSize={9}
+              maxToRenderPerBatch={8}
               // начали листать — открытая свайпом строка закрывается (как в Telegram)
               onScrollBeginDrag={closeOpenRow}
               data={data}

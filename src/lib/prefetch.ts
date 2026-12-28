@@ -18,6 +18,7 @@ import { absUrl, api } from './api';
 import { cacheScope, getCached, readCached, setCached } from './cache';
 import { fetchStickers } from './compose';
 import { getChatList, getViewingChat } from './chats';
+import { warmLk } from './lk';
 import type { Call, ChatInfo, ChatItem, Message } from './types';
 
 // --- загрузчики экранов: одни и те же для экрана и прогрева (иначе в кэше окажется не тот вид) ---
@@ -28,7 +29,7 @@ export const fetchCallHistory = (offset: number) => api<CallsPage>(`${CALLS}/his
 export const fetchConferences = () => api<{ conferences: Call[] }>(`${CALLS}/conferences/`).then((r) => r.conferences);
 // ponytail: архив — одним запросом (limit=0 — все чаты); станет большим — страницы, как в общем списке
 export const fetchArchive = () =>
-  api<{ chats: ChatItem[] }>('/messenger/api/user-chats/', { query: { archived: 'only', limit: 0, nocache: 1, sort: 'unread' } }).then((r) => r.chats);
+  api<{ chats: ChatItem[] }>('/messenger/api/user-chats/', { query: { archived: 'only', limit: 0, nocache: 1, sort: 'unread', system: 'exclude' } }).then((r) => r.chats);
 export type NotifChannels = { mobile: boolean; web_push: boolean; telegram: boolean; bitrix: boolean };
 export const fetchNotifSettings = () => api<{ settings: NotifChannels }>('/messenger/api/notification-settings/').then((r) => r.settings);
 export const fetchFolderChats = (id: number) => api<{ chats: ChatItem[] }>(`/messenger/api/folders/${id}/chats/`).then((r) => r.chats);
@@ -130,6 +131,9 @@ export async function warmUp() {
   await warm('stickers', fetchStickers, true, scope);
   await warm('archive', fetchArchive, true, scope);
   await warm('notif', fetchNotifSettings, false, scope);
+  // библиотека звонков — последней: старту она мешала, а первому звонку пригодится готовой
+  await idle();
+  warmLk();
 }
 
 /**

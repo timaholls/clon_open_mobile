@@ -1,6 +1,5 @@
 import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
-import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { Appearance, Platform } from 'react-native';
@@ -9,13 +8,19 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { ReducedMotionConfig, ReduceMotion } from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppLock } from '@/components/AppLock';
+import { CALL, MODAL, RootStack, stackOptions } from '@/components/RootStack';
 import { ScreenError } from '@/components/ScreenError';
 import { CallHost } from '@/components/CallHost';
+import { DialogHost } from '@/components/DialogHost';
 import { Loading } from '@/components/ui';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { openCallFromPush } from '@/lib/calls';
+import { loadEmojiFont, useEmojiFontReady } from '@/lib/emojiFont';
+import { loadLines } from '@/lib/lines';
+import { loadNotices } from '@/lib/notices';
 import { hydrateChats, initChatsSync, loadChats, resetChats, useChatsSelector } from '@/lib/chats';
 import { setMonitoringUser, useMonitorNavigation, withMonitoring } from '@/lib/monitoring';
+import { useLowMotion } from '@/lib/motion';
 import { go, openChat } from '@/lib/nav';
 import { loadOutbox, resetOutbox } from '@/lib/outbox';
 import { warmUp } from '@/lib/prefetch';
@@ -32,6 +37,7 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 SplashScreen.setOptions({ fade: true, duration: 200 });
 const hideSplash = () => SplashScreen.hideAsync().catch(() => {});
 setTimeout(hideSplash, 3000);
+loadEmojiFont();
 
 // Ошибка в экране — «Что-то пошло не так · Повторить», а не падение всего приложения: вкладки и
 // навигация остаются (screenErrorBoundary наследуют и вложенные раскладки, например вкладки).
@@ -44,6 +50,7 @@ function Root() {
   const c = useColors();
   const dark = useIsDark();
   const { theme, ready: settingsReady, lite } = useSettings();
+  const still = useLowMotion();
 
   // Системные клавиатура, алерты и пикеры — в теме приложения, а не телефона.
   useEffect(() => {
@@ -64,6 +71,8 @@ function Root() {
     const unsub = initChatsSync(user.id);
     hydrateChats(); // прошлый список с диска — сразу, сеть догонит
     loadChats();
+    loadLines();
+    loadNotices();
     loadOutbox(); // неотправленное без сети в прошлый раз — уйдёт само
     registerPush();
     warmUp(); // в фоне: данные и вкладки, куда скорее всего пойдут, — чтобы открывались сразу
@@ -73,7 +82,8 @@ function Root() {
   }, [user?.id, sessionServer, ready]);
 
   const listReady = useChatsSelector((s) => s.loaded || s.chats.length > 0 || !!s.error);
-  const firstFrameReady = ready && (!user || listReady);
+  const emojiReady = useEmojiFontReady();
+  const firstFrameReady = ready && emojiReady && (!user || listReady);
   useEffect(() => {
     if (firstFrameReady) hideSplash();
   }, [firstFrameReady]);
@@ -114,7 +124,7 @@ function Root() {
   }, [user?.id]);
 
   // Без сессии экран входа остаётся на месте при смене сервера — иначе стёрлись бы почта и пароль.
-  if (!ready && (user || !sessionServer)) return <Loading />;
+  if (!emojiReady || (!ready && (user || !sessionServer))) return <Loading />;
 
   return (
     <>
@@ -122,41 +132,37 @@ function Root() {
       {/* «Упрощённая графика»: все анимации Reanimated (пружины, появления, линза вкладок) — сразу в
           конечное состояние; без неё — как в системе («Уменьшение движения») */}
       <ReducedMotionConfig mode={lite ? ReduceMotion.Always : ReduceMotion.System} />
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: c.bg },
-          // iOS — родной «пуш» и свайп назад от края экрана (fullScreenGestureEnabled не ставим — он
-          // подменяет анимацию упрощённой); Android — тот же сдвиг справа с параллаксом вместо
-          // системного «всплытия»: переход в чат читается как движение вглубь
-          // упрощённая графика — экраны сменяются без анимации: на слабом телефоне это и есть «быстро»
-          animation: lite ? 'none' : Platform.OS === 'android' ? 'ios_from_right' : 'default',
-        }}
-      >
-        <Stack.Protected guard={!!user}>
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen name="chat/[id]" />
-          <Stack.Screen name="user/[id]" />
-          <Stack.Screen name="group/[id]" />
-          <Stack.Screen name="new-group" options={{ presentation: 'modal' }} />
-          <Stack.Screen name="folders" />
-          <Stack.Screen name="profile" />
-          <Stack.Screen name="account" />
-          <Stack.Screen name="notifications" />
-          <Stack.Screen name="appearance" />
-          <Stack.Screen name="archive" />
-          {/* звонок — снизу на весь экран и без свайпа назад: сбросить его можно только кнопкой */}
-          <Stack.Screen name="call" options={{ presentation: 'fullScreenModal', gestureEnabled: false, animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="join" />
-          <Stack.Screen name="join-call" />
-          <Stack.Screen name="new-conference" options={{ presentation: 'modal' }} />
-        </Stack.Protected>
-        <Stack.Protected guard={!user}>
-          <Stack.Screen name="login" />
-        </Stack.Protected>
-      </Stack>
+      <RootStack screenOptions={stackOptions(c.bg, still)}>
+        <RootStack.Protected guard={!!user}>
+          <RootStack.Screen name="(tabs)" />
+          <RootStack.Screen name="chat/[id]" />
+          <RootStack.Screen name="user/[id]" />
+          <RootStack.Screen name="group/[id]" />
+          <RootStack.Screen name="new-group" options={MODAL} />
+          <RootStack.Screen name="folders" />
+          <RootStack.Screen name="profile" />
+          <RootStack.Screen name="account" />
+          <RootStack.Screen name="notifications" />
+          <RootStack.Screen name="appearance" />
+          <RootStack.Screen name="archive" />
+          <RootStack.Screen name="lines" />
+          <RootStack.Screen name="line" />
+          <RootStack.Screen name="notices" />
+          <RootStack.Screen name="office" />
+          <RootStack.Screen name="checklist" options={MODAL} />
+          <RootStack.Screen name="call" options={CALL} />
+          <RootStack.Screen name="join" />
+          <RootStack.Screen name="join-call" />
+          <RootStack.Screen name="new-conference" options={MODAL} />
+        </RootStack.Protected>
+        <RootStack.Protected guard={!user}>
+          <RootStack.Screen name="login" />
+        </RootStack.Protected>
+      </RootStack>
       {/* звонки: входящий поверх любого экрана; до AppLock — блокировка остаётся сверху */}
       <CallHost />
+      {/* окна Alert.alert на Android — в стиле приложения */}
+      <DialogHost />
       <AppLock active={!!user} />
     </>
   );

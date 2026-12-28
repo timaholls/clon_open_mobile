@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { IconName } from '@/components/ui';
-import { tick } from '@/lib/hooks';
+import { tick } from '@/lib/haptics';
 import { useLowMotion } from '@/lib/motion';
 import { font, motion, radius, useColors, useIsDark } from '@/lib/theme';
 
@@ -85,26 +85,34 @@ function Tab({ item, focused, onPress }: { item: TabItem; focused: boolean; onPr
   const c = useColors();
   const s = useSharedValue(1);
   const press = useAnimatedStyle(() => ({ transform: [{ scale: s.get() }] }));
+  const hop = useSharedValue(0);
+  const first = useRef(true);
+  useEffect(() => {
+    // первый показ панели — без прыжка
+    if (!first.current && focused) hop.set(withSequence(withTiming(1, { duration: 90 }), withSpring(0, motion.release)));
+    first.current = false;
+  }, [focused, hop]);
+  const icon = useAnimatedStyle(() => ({ transform: [{ translateY: -3 * hop.get() }, { scale: 1 + 0.12 * hop.get() }] }));
   const color = focused ? c.accent : c.textMuted;
   return (
     <Pressable
       onPress={onPress}
       onPressIn={() => s.set(withSpring(0.88, motion.press))}
-      onPressOut={() => s.set(withSpring(1, motion.press))}
+      onPressOut={() => s.set(withSpring(1, motion.release))}
       accessibilityRole="tab"
       accessibilityState={{ selected: focused }}
       accessibilityLabel={item.badge ? `${item.label}, ${item.badge} непрочитанных` : item.label}
       style={styles.tab}
     >
       <Animated.View style={[styles.tabInner, press]}>
-        <View>
+        <Animated.View style={icon}>
           <Ionicons name={focused ? item.icon : (`${item.icon}-outline` as IconName)} size={24} color={color} />
           {item.badge ? (
             <View style={[styles.badge, { backgroundColor: c.accentFill, borderColor: c.bg }]}>
               <Text style={[styles.badgeText, { color: c.onAccent }]}>{item.badge}</Text>
             </View>
           ) : null}
-        </View>
+        </Animated.View>
         <Text style={[font.caption, { color, fontSize: 12, fontWeight: focused ? '600' : '500' }]} numberOfLines={1}>
           {item.label}
         </Text>

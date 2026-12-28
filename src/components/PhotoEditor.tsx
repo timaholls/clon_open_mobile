@@ -3,10 +3,11 @@ import { Image } from 'expo-image';
 import { FlipType, ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Press } from '@/components/Press';
 import type { IconName } from '@/components/ui';
 import { useStableCallback } from '@/lib/hooks';
 
@@ -207,21 +208,21 @@ export function PhotoEditor({ uri, onDone, onCancel }: { uri: string; onDone: (r
   };
 
   const tool = (icon: IconName, label: string, onPress: () => void) => (
-    <Pressable onPress={onPress} hitSlop={8} style={({ pressed }) => [styles.tool, { opacity: pressed ? 0.6 : 1 }]} accessibilityLabel={label}>
+    <Press onPress={onPress} hitSlop={8} style={styles.tool} accessibilityLabel={label}>
       <Ionicons name={icon} size={24} color="#fff" />
-    </Pressable>
+    </Press>
   );
 
   return (
     <View style={[StyleSheet.absoluteFill, styles.root]}>
       <StatusBar style="light" />
       <View style={[styles.bar, { paddingTop: insets.top + 6 }]}>
-        <Pressable onPress={onCancel} hitSlop={10} accessibilityRole="button">
+        <Press onPress={onCancel} hitSlop={10} accessibilityRole="button">
           <Text style={styles.barText}>Отмена</Text>
-        </Pressable>
-        <Pressable onPress={done} hitSlop={10} disabled={!size || busy} accessibilityRole="button">
+        </Press>
+        <Press onPress={done} hitSlop={10} disabled={!size || busy} accessibilityRole="button">
           {busy ? <ActivityIndicator color="#22c55e" /> : <Text style={[styles.barText, { color: '#22c55e', fontWeight: '700' }]}>Готово</Text>}
-        </Pressable>
+        </Press>
       </View>
 
       <GestureDetector gesture={Gesture.Simultaneous(pan, pinch)}>
@@ -268,7 +269,7 @@ export function PhotoEditor({ uri, onDone, onCancel }: { uri: string; onDone: (r
       <View style={[styles.bottom, { paddingBottom: insets.bottom + 10 }]}>
         <View style={styles.presets}>
           {PRESETS.map(([label], i) => (
-            <Pressable
+            <Press
               key={label}
               onPress={() => setPreset(i)}
               style={[styles.preset, preset === i && { backgroundColor: 'rgba(255,255,255,0.18)' }]}
@@ -276,7 +277,7 @@ export function PhotoEditor({ uri, onDone, onCancel }: { uri: string; onDone: (r
               accessibilityState={{ selected: preset === i }}
             >
               <Text style={{ color: preset === i ? '#fff' : '#bbb', fontWeight: '600' }}>{label}</Text>
-            </Pressable>
+            </Press>
           ))}
         </View>
         <View style={styles.tools}>

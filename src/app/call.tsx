@@ -2,8 +2,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { useKeepAwake } from 'expo-keep-awake';
 import { router, useNavigation } from 'expo-router';
 import { memo, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { Alert, Modal, Platform, ScrollView, Share, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Press } from '@/components/Press';
+import { CallChat, CallNotes } from '@/components/CallChat';
 import { CALL_BG, CALL_RED, CallStage, RoundButton, callStatus, useCallClock } from '@/components/CallHost';
 import { Avatar, Button, ScreenHeader, Sheet, type SheetAction } from '@/components/ui';
 import { UserList } from '@/components/UserPicker';
@@ -11,6 +13,7 @@ import {
   callFace,
   endForAll,
   flipCamera,
+  getMyCallId,
   hangup,
   invite,
   isHost,
@@ -21,6 +24,7 @@ import {
   type CallState,
   type Tile,
 } from '@/lib/calls';
+import { decideGuest, useCallRoom } from '@/lib/callRoom';
 import { VideoView } from '@/lib/lk';
 import { useColors } from '@/lib/theme';
 import type { Call, CallMemberState, UserShort } from '@/lib/types';
@@ -34,6 +38,9 @@ export default function CallScreen() {
   const navigation = useNavigation();
   const clock = useCallClock(call.startedAt);
   const [people, setPeople] = useState(false);
+  const [chat, setChat] = useState(false);
+  const { unread } = useCallRoom();
+  const insets = useSafeAreaInsets();
   // пока открыт звонок, экран не гаснет (видео, таймер)
   useKeepAwake('call', { suppressDeactivateWarnings: true });
 
@@ -59,6 +66,8 @@ export default function CallScreen() {
     <>
       <TopButton icon="chevron-down" label="Свернуть звонок" onPress={minimize} />
       <View style={{ flex: 1 }} />
+      {group && live ? <TopButton icon="chatbubble-ellipses" label={unread ? `Чат звонка, новых ${unread}` : 'Чат звонка'} badge={unread} onPress={() => setChat(true)} /> : null}
+      {group && live ? <View style={{ width: 8 }} /> : null}
       {group && live ? <TopButton icon="people" label="Участники" badge={remotes.length + 1} onPress={() => setPeople(true)} /> : null}
     </>
   );
@@ -92,7 +101,9 @@ export default function CallScreen() {
         </CallStage>
       )}
       {call.reconnecting ? <Reconnecting /> : null}
-      {c && group ? <People call={c} visible={people} onClose={() => setPeople(false)} /> : null}
+      {group && live ? <CallNotes top={insets.top + 58} onOpenChat={() => setChat(true)} /> : null}
+      {c && group ? <CallChat visible={chat && live} myId={getMyCallId()} onClose={() => setChat(false)} /> : null}
+      {c && group ? <People guests={remotes.filter((t) => t.key.startsWith('guest-'))} call={c} visible={people} onClose={() => setPeople(false)} /> : null}
     </View>
   );
 }
@@ -189,10 +200,10 @@ const TileView = memo(function TileView({ t, style }: { t: Tile; style: ViewStyl
 
 function TopButton({ icon, label, badge, onPress }: { icon: ComponentProps<typeof Ionicons>['name']; label: string; badge?: number; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} hitSlop={8} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => [styles.topBtn, { opacity: pressed ? 0.7 : 1 }]}>
+    <Press onPress={onPress} hitSlop={8} accessibilityRole="button" accessibilityLabel={label} style={styles.topBtn}>
       <Ionicons name={icon} size={22} color="#fff" />
       {badge ? <Text style={styles.topBadge}>{badge}</Text> : null}
-    </Pressable>
+    </Press>
   );
 }
 
@@ -215,13 +226,21 @@ const STATE: Record<CallMemberState, string> = {
 };
 
 /** Участники группового звонка/конференции: кто в звонке, пригласить, завершить для всех. */
-function People({ call, visible, onClose }: { call: Call; visible: boolean; onClose: () => void }) {
+function People({ call, guests, visible, onClose }: { call: Call; guests: Tile[]; visible: boolean; onClose: () => void }) {
   const c = useColors();
   const [adding, setAdding] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const inCall = useMemo(() => new Set(call.participants.map((p) => p.id)), [call.participants]);
   const host = isHost(call);
   const actions: SheetAction[] = [{ label: 'Пригласить', icon: 'person-add-outline', onPress: () => setAdding(true) }];
+  const { guestLink } = useCallRoom();
+  if (host && guestLink)
+    actions.push({ label: 'Ссылка для гостей', icon: 'link-outline', onPress: () => void Share.share({ message: guestLink }).catch(() => {}) });
+  const kick = (t: Tile) =>
+    Alert.alert('Удалить гостя?', `${t.name} выйдет из конференции.`, [
+      { text: 'Отмена', style: 'cancel' },
+      { text: 'Удалить', style: 'destructive', onPress: () => void decideGuest(t.key.slice(6), 'deny').catch((e: any) => Alert.alert('Не получилось', e.message)) },
+    ]);
   if (host) actions.push({ label: 'Завершить для всех', icon: 'close-circle-outline', danger: true, onPress: endForAll });
   const sorted = [...call.participants].sort((a, b) => Number(b.state === 'joined') - Number(a.state === 'joined'));
 
@@ -234,7 +253,7 @@ function People({ call, visible, onClose }: { call: Call; visible: boolean; onCl
 
   return (
     <>
-      <Sheet visible={visible} onClose={onClose} title={`Участники · ${call.participants.length}`} actions={actions}>
+      <Sheet visible={visible} onClose={onClose} title={`Участники · ${call.participants.length + guests.length}`} actions={actions}>
         <ScrollView style={{ maxHeight: 320 }}>
           {sorted.map((p) => (
             <View key={p.id} style={[styles.person, { borderBottomColor: c.border }]}>
@@ -244,6 +263,20 @@ function People({ call, visible, onClose }: { call: Call; visible: boolean; onCl
                 {p.role === 'host' ? ' · ведущий' : ''}
               </Text>
               <Text style={{ color: p.state === 'joined' ? c.accent : c.textMuted, fontSize: 13 }}>{STATE[p.state]}</Text>
+            </View>
+          ))}
+          {guests.map((t) => (
+            <View key={t.key} style={[styles.person, { borderBottomColor: c.border }]}>
+              <Avatar size={36} letter={t.name[0]} seed={t.name.length} />
+              <Text style={{ flex: 1, color: c.text, fontSize: 15 }} numberOfLines={1}>
+                {t.name}
+              </Text>
+              <Text style={{ color: c.accent, fontSize: 13 }}>гость</Text>
+              {host ? (
+                <Press onPress={() => kick(t)} hitSlop={8} accessibilityLabel={`Удалить из конференции: ${t.name}`}>
+                  <Ionicons name="person-remove-outline" size={19} color={c.danger} />
+                </Press>
+              ) : null}
             </View>
           ))}
         </ScrollView>

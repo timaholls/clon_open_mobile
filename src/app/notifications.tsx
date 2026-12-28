@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Alert, Linking, Platform, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Bone, Skeleton } from '@/components/Skeleton';
-import { Card, ErrorState, Row, ScreenHeader, SectionLabel } from '@/components/ui';
+import { Card, ErrorState, Row, ScreenHeader, SectionLabel, Toggle } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cacheScope, setCached, useCached } from '@/lib/cache';
 import { useSettings } from '@/lib/settings';
@@ -42,7 +42,7 @@ export default function Notifications() {
       });
   };
 
-  const sw = (value: boolean, onChange: (v: boolean) => void) => <Switch value={value} onValueChange={onChange} trackColor={{ true: c.accentFill }} />;
+  const sw = (value: boolean, onChange: (v: boolean) => void) => <Toggle value={value} onChange={onChange} />;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>

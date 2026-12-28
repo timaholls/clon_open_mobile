@@ -1,5 +1,7 @@
 // Формы ответов /messenger/api/* — см. docs/API.md.
 
+import type { Checklist } from './checklists';
+
 export type AttachmentType = 'image' | 'video' | 'audio' | 'document' | 'other' | 'link' | 'checklist';
 
 /** Размер и копии фото/видео (сервер, messenger/thumbs.py): width/height — оригинала, как он
@@ -44,6 +46,12 @@ export type Message = {
   is_sticker?: boolean;
   /** звонок (карточка в пузыре) или состав группы (серая плашка по центру) */
   service?: MessageService | null;
+  /** карточка чек-листа группы (attachment.type — checklist) */
+  checklist?: Checklist | null;
+  /** от служебного отправителя — показываем под колокольчиком, а не чатом */
+  is_notice?: boolean;
+  /** обращение в подразделение: кто обратился (сотрудникам линии — в «Чаты подразделения») */
+  line_client_id?: number | null;
   /** только на клиенте: ещё не подтверждено сервером */
   pending?: boolean;
   /** только на клиенте: доля загруженного файла (0..1) у отправляемого вложения */

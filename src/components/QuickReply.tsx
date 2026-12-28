@@ -3,12 +3,14 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Press } from '@/components/Press';
 import { ChatPreview } from '@/components/ChatPreview';
 import { FocusRoom } from '@/components/FocusMenu';
 import { useAuth } from '@/lib/auth';
-import { tap } from '@/lib/hooks';
+import { tap } from '@/lib/haptics';
 import { targetOfChat } from '@/lib/messages';
 import { enqueue } from '@/lib/outbox';
+import { fieldFont } from '@/lib/emojiFont';
 import { useColors } from '@/lib/theme';
 import type { ChatItem, Message } from '@/lib/types';
 
@@ -98,16 +100,17 @@ function Body({ chat, onClose, onOpen, onSent }: { chat: ChatItem; onClose: () =
           placeholderTextColor={c.textMuted}
           multiline
           maxLength={8000}
-          style={[styles.input, { backgroundColor: c.surface2, color: c.text }]}
+          style={[styles.input, { backgroundColor: c.surface2, color: c.text }, fieldFont(text)]}
         />
-        <Pressable
+        <Press
+          haptic="none"
           onPress={send}
           disabled={!text.trim()}
           accessibilityLabel="Отправить"
-          style={({ pressed }) => [styles.send, { backgroundColor: c.accentFill, opacity: !text.trim() ? 0.4 : pressed ? 0.7 : 1 }]}
+          style={[styles.send, { backgroundColor: c.accentFill, opacity: text.trim() ? 1 : 0.4 }]}
         >
           <Ionicons name="send" size={18} color="#fff" />
-        </Pressable>
+        </Press>
       </View>
     </View>
   );

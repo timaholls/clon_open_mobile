@@ -8,7 +8,6 @@ import {
   BackHandler,
   FlatList,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -16,18 +15,21 @@ import {
   View,
 } from 'react-native';
 import { KeyboardController, KeyboardEvents, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
-import Animated, { useAnimatedStyle, useSharedValue, ZoomIn, ZoomOut } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInDown, FadeInUp, FadeOutUp, useAnimatedStyle, useSharedValue, ZoomIn, ZoomOut } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Press, RowPress } from '@/components/Press';
 import { ChatPicker } from '@/components/ChatPicker';
 import { ChatWallpaper } from '@/components/ChatWallpaper';
 import { Composer, type ComposerHandle, type PickedFile } from '@/components/Composer';
-import { DaySeparator, MessageBubble, loadImageRatios } from '@/components/MessageBubble';
+import { DaySeparator, LEAVE_MS, MessageBubble, loadImageRatios } from '@/components/MessageBubble';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { HeaderSkeleton, MessagesSkeleton } from '@/components/Skeleton';
+import { Emoji, EmojiText } from '@/components/Emoji';
 import { StickerPanel, panelHeight } from '@/components/StickerPanel';
-import { FocusMenu, MenuCard, MenuDivider, MenuItem, type Anchor } from '@/components/FocusMenu';
+import { Typing } from '@/components/TypingDots';
+import { FocusMenu, MenuCard, MenuDivider, MenuItem, PopIn, type Anchor } from '@/components/FocusMenu';
 import { DownloadIndicator, Gallery, VideoModal, shareAttachment, type GalleryAction, type GalleryItem } from '@/components/media';
-import { Avatar, Empty, ErrorState, Sheet, useReveal, type SheetAction } from '@/components/ui';
+import { Avatar, Empty, ErrorState, useReveal, type SheetAction } from '@/components/ui';
 import { absUrl, api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { startCall } from '@/lib/calls';
@@ -37,11 +39,16 @@ import { clearChatsViewing, getChatList, patchChat, setChatsViewing, useChatsSel
 import { albumRun, newAlbumId, sendGif, sendSticker, type Gif, type Sticker } from '@/lib/compose';
 import { dayLabel, membersLabel, presence, sameDay } from '@/lib/format';
 import { forwardText, forwardsFile, sendMessage, targetOfChat, type Target } from '@/lib/messages';
+import { fetchChecklist, type Checklist } from '@/lib/checklists';
+import { useLowMotion } from '@/lib/motion';
+import { markFreshReaction, withMyReaction } from '@/lib/reactions';
 import { dropOutbox, enqueue, newNonce, outboxFor, subscribeOutbox } from '@/lib/outbox';
 import { UploadCancelled, uploadMessage } from '@/lib/upload';
 import { go, openUser } from '@/lib/nav';
 import { clearViewingChat, setViewingChat } from '@/lib/push';
-import { tap, useStableCallback } from '@/lib/hooks';
+import { success, tap } from '@/lib/haptics';
+import { useStableCallback } from '@/lib/hooks';
+import { openOffice } from '@/lib/office';
 import { useColors } from '@/lib/theme';
 import type { Attachment, ChatInfo, ChatItem, Message } from '@/lib/types';
 import { socket } from '@/lib/ws';
@@ -66,14 +73,12 @@ const tempId = () => (lastTemp = Math.max(Date.now() - 1e13, lastTemp + 1));
 const sentWithinHour = (m: Message) => Date.now() - new Date(m.created_at).getTime() < 3600_000;
 
 const byOrder = (a: Message, b: Message) => (a.pending === b.pending ? a.id - b.id : a.pending ? 1 : -1);
-const dim = ({ pressed }: { pressed: boolean }) => ({ opacity: pressed ? 0.7 : 1 });
 
 /** album — альбом (m — его первое сообщение) */
 type Row = { kind: 'msg'; m: Message; showSender: boolean; head: boolean; tail: boolean; album?: Message[] } | { kind: 'day'; key: string; label: string };
 const replyLabel = (m: Message) => m.content || (m.is_sticker ? 'Стикер' : 'Вложение');
 /** Снимок чата в кэше (msg_<id>): шапка и последние подтверждённые сообщения — открытие без ожидания сети. */
 type ChatCache = { chat: ChatInfo; messages: Message[]; hasMore: boolean };
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const STALE_WAIT = 700;
 
 /** search — открыть сразу с поиском по диалогу («поиск» в профиле, когда чата под ним нет). */
@@ -147,14 +152,17 @@ export function ChatView({
     setTimeout(fn, 250);
   };
   const [typing, setTyping] = useState('');
+  const still = useLowMotion();
   const [image, setImage] = useState<Message | null>(null);
+  /** миниатюра, по которой открыли фото, — из неё оно и вырастает */
+  const [imageFrom, setImageFrom] = useState<Anchor | null>(null);
+  /** удаляются: пузыри гаснут, строки уйдут следом */
+  const [leaving, setLeaving] = useState<Set<number>>(new Set());
   const [video, setVideo] = useState<string | null>(null);
   const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
   /** выделенные сообщения (режим выделения, пока не пусто) */
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const selecting = selected.size > 0;
-  /** «Кто прочитал» — для своего сообщения в группе */
-  const [readers, setReaders] = useState<Message | null>(null);
   const [forwardMany, setForwardMany] = useState<Message[] | null>(null);
   /** очередь вернула отклонённый текст в черновик — поле ввода перечитывает его */
   const [draftRev, setDraftRev] = useState(0);
@@ -200,6 +208,19 @@ export function ChatView({
     return () => sub.remove();
   }, [closePanel]);
   const listRef = useRef<FlatList<Row>>(null);
+  /** анимация перехода в чат закончилась (колонкой на планшете перехода нет) */
+  const [settled, setSettled] = useState(embedded);
+  useEffect(() => {
+    if (embedded) return;
+    const done = () => setSettled(true);
+    // событие нативного стека; таймер — если его не было (упрощённая графика, браузер)
+    const off = navigation.addListener('transitionEnd' as never, done as never);
+    const t = setTimeout(done, 600);
+    return () => {
+      off();
+      clearTimeout(t);
+    };
+  }, [embedded, navigation]);
   // кнопка «вниз»: видна, когда отлистали историю; счётчик — сколько пришло, пока читали старое
   const [away, setAway] = useState(false);
   const awayRef = useRef(false);
@@ -455,6 +476,15 @@ export function ChatView({
     setSearch({ q: '', results: [], busy: false });
   }
 
+  const onChecklist = useStableCallback((messageId: number, checklist: Checklist) =>
+    setMessages((p) => p.map((m) => (m.id === messageId ? { ...m, checklist } : m))),
+  );
+  const refreshChecklist = useStableCallback((messageId: number, id: number) => {
+    fetchChecklist(id)
+      .then((cl) => onChecklist(messageId, cl))
+      .catch(() => {}); // обновится при следующем событии или открытии чата
+  });
+
   // ---------- события сокета ----------
   useEffect(() => {
     if (!chatId) return;
@@ -484,6 +514,14 @@ export function ChatView({
         );
         return;
       }
+      // чек-лист группы живёт и копией в личке с ChatCom — ищем по сообщению, а не по чату
+      if (e.type === 'checklist_updated' || e.type === 'checklist_deleted') {
+        const id = [e.group_message_id, e.dm_message_id].find((x) => msgsRef.current.some((m) => m.id === x));
+        if (!id) return;
+        if (e.type === 'checklist_deleted') setMessages((p) => p.filter((m) => m.id !== id));
+        else refreshChecklist(id, e.checklist_id);
+        return;
+      }
       const eChat = e.chat_id ?? e.message?.chat_id;
       if (Number(eChat) !== chatId) return;
       switch (e.type) {
@@ -505,6 +543,8 @@ export function ChatView({
           if (e.message.sender_id !== myId && !msgsRef.current.some((m) => m.id === e.message.id)) liveIds.current.add(e.message.id);
           fresh.current.add(e.message.id);
           upsert([e.message], false, true);
+          // права на отметки в событии посчитаны для отправителя — берём карточку для себя
+          if (e.message.checklist) refreshChecklist(e.message.id, e.message.checklist.id);
           if (e.message.sender_id !== myId) {
             setTyping('');
             if (awayRef.current) setNewCount((n) => n + 1);
@@ -574,7 +614,7 @@ export function ChatView({
       clearTimeout(typingTimer);
       clearTimeout(readStateTimer);
     };
-  }, [chatId, isGroup, myId, upsert, resync, load]);
+  }, [chatId, isGroup, myId, upsert, resync, load, refreshChecklist]);
 
   // Очередь отправки: ждущие сети сообщения этого чата — на экран (с часиками), и их судьба отсюда.
   useEffect(() => {
@@ -819,9 +859,15 @@ export function ChatView({
 
   // ---------- действия над сообщением ----------
   const react = (m: Message, emoji: string) => {
+    const put = (reactions: Message['reactions']) => setMessages((p) => p.map((x) => (x.id === m.id ? { ...x, reactions } : x)));
+    markFreshReaction(m.id, emoji);
+    put(withMyReaction(m.reactions, emoji)); // сразу, сервер догонит; отказал — вернуть как было
     api(`/messenger/api/message/${m.id}/reaction/`, { json: { emoji } })
-      .then((r) => setMessages((p) => p.map((x) => (x.id === m.id ? { ...x, reactions: r.reactions } : x))))
-      .catch((e) => Alert.alert('Ошибка', e.message));
+      .then((r) => put(r.reactions))
+      .catch((e) => {
+        put(m.reactions);
+        Alert.alert('Не отправлено', e.message);
+      });
   };
 
   // у альбома (m — первое сообщение): ответ — на первое, пересылка и удаление — всех, текст — подпись
@@ -834,7 +880,7 @@ export function ChatView({
     const a: SheetAction[] = [
       { label: 'Ответить', icon: 'arrow-undo-outline', onPress: () => (setEditing(null), setReplyTo(m)) },
     ];
-    if (text) a.push({ label: album ? 'Копировать подпись' : 'Копировать текст', icon: 'copy-outline', onPress: () => Clipboard.setStringAsync(text) });
+    if (text) a.push({ label: album ? 'Копировать подпись' : 'Копировать текст', icon: 'copy-outline', onPress: () => Clipboard.setStringAsync(text).then(success) });
     a.push({ label: 'Переслать', icon: 'arrow-redo-outline', onPress: () => (album ? setForwardMany(album) : setForwardMsg(m)) });
     if (!album && m.attachment && m.attachment.type !== 'link' && m.attachment.type !== 'checklist' && m.attachment.url)
       a.push({ label: 'Сохранить / поделиться', icon: 'download-outline', onPress: () => openFile(m) });
@@ -868,18 +914,24 @@ export function ChatView({
     const text = selectedMsgs()
       .map((m) => (isGroup ? `${m.sender_name}: ` : '') + (m.content || (m.attachment ? `[${m.attachment.name || 'вложение'}]` : '')))
       .join('\n');
-    Clipboard.setStringAsync(text);
+    Clipboard.setStringAsync(text).then(success);
     setSelected(new Set());
+  };
+  /** Пузыри гаснут, строки уходят из ленты следом. */
+  const fadeOut = (ids: Set<number>) => {
+    setLeaving(ids);
+    setTimeout(() => {
+      setMessages((p) => p.filter((x) => !ids.has(x.id)));
+      setLeaving(new Set());
+    }, LEAVE_MS);
   };
   /** Удалить пачку (выделенные, альбом): по запросу на сообщение; что не вышло — честно сказать. */
   const removeMsgs = (list: Message[], everyone: boolean) =>
     Promise.allSettled(list.map((m) => api(`/messenger/api/message/${m.id}/${everyone ? 'delete-for-everyone' : 'delete-for-me'}/`, { method: 'POST' }))).then((res) => {
       const ok = new Set(list.filter((_, i) => res[i].status === 'fulfilled').map((m) => m.id));
-      setMessages((p) =>
-        everyone
-          ? p.map((x) => (ok.has(x.id) ? { ...x, is_revoked: true, content: '', attachment: null, has_attachment: false, reply_to: null, reactions: [] } : x))
-          : p.filter((x) => !ok.has(x.id)),
-      );
+      if (everyone)
+        setMessages((p) => p.map((x) => (ok.has(x.id) ? { ...x, is_revoked: true, content: '', attachment: null, has_attachment: false, reply_to: null, reactions: [] } : x)));
+      else fadeOut(ok);
       if (ok.size < list.length) {
         const err = res.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
         Alert.alert('Не удалено', list.length > 1 ? `Не удалось удалить: ${list.length - ok.size}` : err?.message);
@@ -909,7 +961,7 @@ export function ChatView({
   const openFile = (m: Message) => shareAttachment(m.attachment!, m.id).catch((e) => Alert.alert('Не удалось открыть файл', e.message));
 
   // ---------- переход к сообщению (ответ, поиск) ----------
-  const extraData = useMemo(() => [highlight, selected], [highlight, selected]);
+  const extraData = useMemo(() => [highlight, selected, leaving], [highlight, selected, leaving]);
   // пропорции старых фото без размеров — с диска, чтобы пузыри сразу встали нужной формы
   useEffect(loadImageRatios, []);
   const rowsRef = useRef(rows);
@@ -966,8 +1018,13 @@ export function ChatView({
     jumpLater(Number(params.msg));
   }, [params.msg, loaded]);
   // Постоянные ссылки для memo-пузырей: иначе каждое «печатает…» перерисовывало всю ленту.
+  const onOpenImage = useStableCallback((m: Message, from?: Anchor) => {
+    setImageFrom(from ?? null);
+    setImage(m);
+  });
   const onOpenVideo = useStableCallback((m: Message) => setVideo(absUrl(m.attachment?.url)));
-  const onOpenFile = useStableCallback(openFile);
+  // Word и Excel — в просмотре, остальное — в приложении телефона
+  const onOpenFile = useStableCallback((m: Message) => openOffice(m.attachment!, m.id) || openFile(m));
   const onJump = useStableCallback(jumpTo);
   const onReact = useStableCallback(react);
   const onSwipeReply = useStableCallback((m: Message) => {
@@ -1051,11 +1108,7 @@ export function ChatView({
   // ---------- шапка ----------
   const u = head?.other_user;
   const title = head ? (head.is_group ? head.title : u?.name) : '';
-  const subtitle = typing
-    ? isGroup
-      ? `${typing} печатает…`
-      : 'печатает…'
-    : head?.is_group
+  const subtitle = head?.is_group
       ? head.members_count != null
         ? membersLabel(head.members_count)
         : ''
@@ -1085,13 +1138,13 @@ export function ChatView({
   if (error && !head)
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
-        <Pressable onPress={() => onBack()} style={{ padding: 16 }} accessibilityLabel="Назад">
+        <Press onPress={() => onBack()} style={{ padding: 16 }} accessibilityLabel="Назад">
           <Ionicons name="chevron-back" size={26} color={c.text} />
-        </Pressable>
+        </Press>
         <Empty icon="cloud-offline-outline" title="Чат не открылся" text={error}>
-          <Pressable onPress={load} style={{ marginTop: 16 }}>
+          <Press onPress={load} style={{ marginTop: 16 }}>
             <Text style={{ color: c.accent, fontWeight: '700' }}>Повторить</Text>
-          </Pressable>
+          </Press>
         </Empty>
       </SafeAreaView>
     );
@@ -1099,36 +1152,36 @@ export function ChatView({
   // шапка и плашки (закреп, выделение) — сплошные полосы над лентой: под ними ничего не просвечивает
   const pinned = chat?.pinned_message;
   const bars = selecting ? (
-        <View style={[styles.selectBar, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
-          <Pressable onPress={() => setSelected(new Set())} hitSlop={10} accessibilityLabel="Отменить выделение">
+        <Animated.View key="select" entering={FadeInUp.duration(180)} style={[styles.selectBar, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
+          <Press onPress={() => setSelected(new Set())} hitSlop={10} accessibilityLabel="Отменить выделение">
             <Ionicons name="close" size={24} color={c.text} />
-          </Pressable>
+          </Press>
           <Text style={{ color: c.text, fontSize: 17, fontWeight: '700', flex: 1 }}>Выбрано: {selected.size}</Text>
-        </View>
+        </Animated.View>
       ) : pinned ? (
         // закреплённое сообщение: тап — к нему, крестик — открепить
-        <Pressable onPress={() => onJump(pinned.id)} style={[styles.pinBar, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
+        <Animated.View key="pin" entering={FadeInUp.duration(180)} exiting={FadeOutUp.duration(130)}>
+        <Press scaleTo={0.985} onPress={() => onJump(pinned.id)} style={[styles.pinBar, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
           <View style={[styles.pinLine, { backgroundColor: c.accent }]} />
           <View style={{ flex: 1 }}>
             <Text style={{ color: c.accent, fontSize: 13, fontWeight: '700' }}>Закреплённое сообщение</Text>
-            <Text style={{ color: c.text, fontSize: 14 }} numberOfLines={1}>
-              {pinned.text || 'Вложение'}
-            </Text>
+            <EmojiText style={{ color: c.text, fontSize: 14 }} numberOfLines={1} text={(pinned.text || 'Вложение').slice(0, 120)} />
           </View>
-          <Pressable onPress={() => pinMessage(null)} hitSlop={10} accessibilityLabel="Открепить">
+          <Press onPress={() => pinMessage(null)} hitSlop={10} accessibilityLabel="Открепить">
             <Ionicons name="close" size={20} color={c.textMuted} />
-          </Pressable>
-        </Pressable>
+          </Press>
+        </Press>
+        </Animated.View>
       ) : null;
   const canCall = !!head && !u?.is_self && (isGroup || !!head.other_user);
   // шапка — сплошная полоса, как в Telegram/WhatsApp: назад, аватар, имя, звонок, видео, «⋮»
   const topBar = (
     <View style={[styles.header2, { borderBottomColor: c.border, backgroundColor: c.bg }]}>
-      <Pressable
+      <Press
         onPress={() => onBack()}
         hitSlop={8}
         accessibilityLabel={embedded ? 'Закрыть чат' : unreadElsewhere ? `Назад, непрочитанных ${unreadElsewhere}` : 'Назад'}
-        style={({ pressed }) => [styles.backBtn, { opacity: pressed ? 0.6 : 1 }]}
+        style={styles.backBtn}
       >
         <Ionicons name={embedded ? 'close' : 'arrow-back'} size={24} color={c.text} />
         {!embedded && unreadElsewhere ? (
@@ -1136,16 +1189,17 @@ export function ChatView({
             <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{unreadElsewhere > 999 ? '999+' : unreadElsewhere}</Text>
           </View>
         ) : null}
-      </Pressable>
+      </Press>
       {!head ? (
         <View style={{ flex: 1 }}>
           <HeaderSkeleton />
         </View>
       ) : (
-        <Pressable
+        <Press
+          scaleTo={0.97}
           onPress={openInfo}
           accessibilityLabel={head.is_group ? 'Информация о группе' : 'Профиль'}
-          style={({ pressed }) => [styles.titleBox, { opacity: pressed ? 0.7 : 1 }]}
+          style={styles.titleBox}
         >
           {u?.is_self ? (
             <Avatar icon="bookmark" size={40} />
@@ -1159,28 +1213,32 @@ export function ChatView({
               </Text>
               {muted ? <Ionicons name="volume-mute" size={14} color={c.textMuted} /> : null}
             </View>
-            {subtitle ? (
-              <Text style={{ color: typing ? c.accent : c.textMuted, fontSize: 13 }} numberOfLines={1}>
+            {typing ? (
+              <View style={{ flexDirection: 'row' }}>
+                <Typing who={isGroup ? typing : undefined} color={c.accent} />
+              </View>
+            ) : subtitle ? (
+              <Animated.Text key={subtitle} entering={FadeIn.duration(180)} style={{ color: c.textMuted, fontSize: 13 }} numberOfLines={1}>
                 {subtitle}
-              </Text>
+              </Animated.Text>
             ) : null}
           </View>
-        </Pressable>
+        </Press>
       )}
       {canCall ? (
         <>
-          <Pressable onPress={() => onCallBack(false)} hitSlop={6} accessibilityLabel="Аудиозвонок" style={({ pressed }) => [styles.headBtn, { opacity: pressed ? 0.6 : 1 }]}>
+          <Press onPress={() => onCallBack(false)} hitSlop={6} accessibilityLabel="Аудиозвонок" style={styles.headBtn}>
             <Ionicons name="call-outline" size={22} color={c.text} />
-          </Pressable>
-          <Pressable onPress={() => onCallBack(true)} hitSlop={6} accessibilityLabel="Видеозвонок" style={({ pressed }) => [styles.headBtn, { opacity: pressed ? 0.6 : 1 }]}>
+          </Press>
+          <Press onPress={() => onCallBack(true)} hitSlop={6} accessibilityLabel="Видеозвонок" style={styles.headBtn}>
             <Ionicons name="videocam-outline" size={24} color={c.text} />
-          </Pressable>
+          </Press>
         </>
       ) : null}
       {head ? (
-        <Pressable ref={moreRef} onPress={openMore} hitSlop={6} accessibilityLabel="Ещё" style={({ pressed }) => [styles.headBtn, { opacity: pressed ? 0.6 : 1 }]}>
+        <Press ref={moreRef} onPress={openMore} hitSlop={6} accessibilityLabel="Ещё" style={styles.headBtn}>
           <Ionicons name="ellipsis-vertical" size={22} color={c.text} />
-        </Pressable>
+        </Press>
       ) : null}
     </View>
   );
@@ -1191,9 +1249,9 @@ export function ChatView({
       {search ? (
         <>
         <View style={[styles.header, { borderBottomColor: c.border, backgroundColor: c.surface }]}>
-            <Pressable onPress={() => onBack()} hitSlop={10} style={dim} accessibilityLabel={embedded ? 'Закрыть чат' : 'Назад'}>
+            <Press onPress={() => onBack()} hitSlop={10} accessibilityLabel={embedded ? 'Закрыть чат' : 'Назад'}>
               <Ionicons name={embedded ? 'close' : 'chevron-back'} size={26} color={c.text} />
-            </Pressable>
+            </Press>
             <TextInput
               autoFocus
               value={search.q}
@@ -1202,9 +1260,9 @@ export function ChatView({
               placeholderTextColor={c.textMuted}
               style={[styles.searchInput, { backgroundColor: c.surface2, color: c.text }]}
             />
-            <Pressable onPress={() => setSearch(null)} hitSlop={10} style={dim}>
+            <Press onPress={() => setSearch(null)} hitSlop={10}>
               <Text style={{ color: c.accent, fontWeight: '600' }}>Готово</Text>
-            </Pressable>
+            </Press>
           </View>
           <OfflineBanner />
           {bars}
@@ -1245,12 +1303,14 @@ export function ChatView({
                   // пришло или отправлено в этом сеансе: появление и «щелчок» статуса (история — без анимаций)
                   animate={!!item.m.pending || liveIds.current.has(item.m.id) || fresh.current.has(item.m.id)}
                   onLongPress={onMsgLongPress}
-                  onOpenImage={setImage}
+                  onChecklist={onChecklist}
+                  onOpenImage={onOpenImage}
                   onOpenVideo={onOpenVideo}
                   onOpenFile={onOpenFile}
                   onReplyPress={onJump}
                   onReact={onReact}
                   onSwipeReply={onSwipeReply}
+                  leaving={leaving.has(item.m.id)}
                   selecting={selecting}
                   selected={selected.has(item.m.id)}
                   onToggleSelect={onToggleSelect}
@@ -1297,18 +1357,19 @@ export function ChatView({
             // 8 пузырей закрывают экран 720×1600, остальные дорисуются после перехода
             initialNumToRender={8}
             maxToRenderPerBatch={8}
-            windowSize={9}
+            // пока экран въезжает — только видимое: достройка истории в эти 0,3 с и роняла кадры
+            windowSize={settled ? 9 : 3}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           />
           </Animated.View>
 
           {(away || detached) && !search ? (
-            <AnimatedPressable
+            <Animated.View entering={ZoomIn.springify().damping(14).stiffness(260)} exiting={ZoomOut.duration(150)} style={styles.toBottomAt}>
+            <Press
               onPress={toBottom}
+              hitSlop={8}
               accessibilityLabel={newCount ? `К последним сообщениям, новых ${newCount}` : 'К последним сообщениям'}
-              entering={ZoomIn.springify().damping(14).stiffness(260)}
-              exiting={ZoomOut.duration(150)}
               style={[styles.toBottom, { backgroundColor: c.surface, borderColor: c.border }]}
             >
               <Ionicons name="chevron-down" size={24} color={c.text} />
@@ -1317,7 +1378,8 @@ export function ChatView({
                   <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{newCount > 99 ? '99+' : newCount}</Text>
                 </Animated.View>
               ) : null}
-            </AnimatedPressable>
+            </Press>
+            </Animated.View>
           ) : null}
 
           <DownloadIndicator />
@@ -1331,10 +1393,9 @@ export function ChatView({
                 keyboardShouldPersistTaps="handled"
                 ListEmptyComponent={!search.busy ? <Empty icon="search" title="Ничего не найдено" /> : null}
                 renderItem={({ item }) => (
-                  <Pressable
+                  <RowPress
                     onPress={() => jumpTo(item.id)}
-                    unstable_pressDelay={100}
-                    style={({ pressed }) => [styles.result, { borderBottomColor: c.border, opacity: pressed ? 0.6 : 1 }]}
+                    style={[styles.result, { borderBottomColor: c.border }]}
                   >
                     <Text style={{ color: c.accent, fontWeight: '600', fontSize: 13 }}>
                       {item.sender_name} · {dayLabel(item.created_at)}
@@ -1342,7 +1403,7 @@ export function ChatView({
                     <Text style={{ color: c.text, marginTop: 2 }} numberOfLines={2}>
                       {item.content || item.attachment?.name || 'Вложение'}
                     </Text>
-                  </Pressable>
+                  </RowPress>
                 )}
               />
             </View>
@@ -1352,12 +1413,12 @@ export function ChatView({
 
         {selecting ? (
           // действия с выделенными — вместо поля ввода
-          <View style={[styles.selectActions, { borderTopColor: c.border, backgroundColor: c.surface }]}>
-            <Pressable onPress={copySelected} style={styles.selectAction} accessibilityLabel="Копировать">
+          <Animated.View entering={FadeInDown.duration(180)} style={[styles.selectActions, { borderTopColor: c.border, backgroundColor: c.surface }]}>
+            <Press onPress={copySelected} style={styles.selectAction} accessibilityLabel="Копировать">
               <Ionicons name="copy-outline" size={22} color={c.accent} />
               <Text style={{ color: c.text, fontSize: 12 }}>Копировать</Text>
-            </Pressable>
-            <Pressable
+            </Press>
+            <Press
               onPress={() => {
                 setForwardMany(selectedMsgs().filter((m) => !m.is_revoked && !m.pending));
                 setSelected(new Set());
@@ -1367,12 +1428,12 @@ export function ChatView({
             >
               <Ionicons name="arrow-redo-outline" size={22} color={c.accent} />
               <Text style={{ color: c.text, fontSize: 12 }}>Переслать</Text>
-            </Pressable>
-            <Pressable onPress={deleteSelected} style={styles.selectAction} accessibilityLabel="Удалить">
+            </Press>
+            <Press onPress={deleteSelected} style={styles.selectAction} accessibilityLabel="Удалить">
               <Ionicons name="trash-outline" size={22} color={c.danger} />
               <Text style={{ color: c.danger, fontSize: 12 }}>Удалить</Text>
-            </Pressable>
-          </View>
+            </Press>
+          </Animated.View>
         ) : !search && head ? (
           <Composer
             ref={composerRef}
@@ -1382,6 +1443,11 @@ export function ChatView({
             onCancelMode={() => (setReplyTo(null), setEditing(null))}
             onSendText={sendText}
             onSendFiles={sendFiles}
+            onChecklist={
+              isGroup && (chat?.my_group_role === 'creator' || chat?.my_group_role === 'admin')
+                ? () => router.navigate({ pathname: '/checklist', params: { chat: String(chatId) } })
+                : undefined
+            }
             onTyping={onTyping}
             draftKey={chatId ? `draft_${chatId}` : undefined}
             draftRev={draftRev}
@@ -1436,26 +1502,29 @@ export function ChatView({
         above={
           menuMsg && !menuMsg.is_revoked ? (
             <View style={[styles.reactBar, { backgroundColor: c.surface, borderColor: c.border }, moreEmoji && { flexWrap: 'wrap', maxWidth: Math.min(330, W - 24) }]}>
-              {(moreEmoji ? [...QUICK, ...MORE_EMOJI] : quick).map((e) => (
-                <Pressable
-                  key={e}
+              {(moreEmoji ? [...QUICK, ...MORE_EMOJI] : quick).map((e, i) => (
+                <PopIn key={e} index={i % 8}>
+                <Press
+                  haptic="tick"
+                  scaleTo={1.28}
+                  dim={1}
                   onPress={() => {
                     react(menuMsg, e);
                     closeMenu();
                   }}
-                  style={({ pressed }) => [
+                  style={[
                     styles.reactBtn,
                     menuMsg.reactions.some((r) => r.emoji === e && r.includes_me) && { backgroundColor: c.accent + '33' },
-                    pressed && { transform: [{ scale: 1.25 }] },
                   ]}
                 >
-                  <Text style={{ fontSize: 26 }}>{e}</Text>
-                </Pressable>
+                  <Emoji e={e} size={33} animated={!still} />
+                </Press>
+                </PopIn>
               ))}
               {!moreEmoji ? (
-                <Pressable onPress={() => setMoreEmoji(true)} style={[styles.reactMore, { backgroundColor: c.surface2 }]} accessibilityLabel="Все реакции">
+                <Press onPress={() => setMoreEmoji(true)} style={[styles.reactMore, { backgroundColor: c.surface2 }]} accessibilityLabel="Все реакции">
                   <Ionicons name="chevron-down" size={20} color={c.text} />
-                </Pressable>
+                </Press>
               ) : null}
             </View>
           ) : null
@@ -1545,7 +1614,7 @@ export function ChatView({
           ) : null
         }
       />
-      <Gallery items={galleryItems} index={galleryIndex} onClose={() => setImage(null)} actions={galleryActions} />
+      <Gallery items={galleryItems} index={galleryIndex} origin={imageFrom} onClose={() => setImage(null)} actions={galleryActions} />
       <VideoModal uri={video} onClose={() => setVideo(null)} />
       <ChatPicker
         visible={!!forwardMsg || !!forwardMany}
@@ -1553,19 +1622,6 @@ export function ChatView({
         onPick={forwardTo}
         onClose={() => (setForwardMsg(null), setForwardMany(null))}
       />
-      {/* «Кто прочитал» своё сообщение в группе — сервер присылает read_by_users */}
-      <Sheet visible={!!readers} onClose={() => setReaders(null)} title="Прочитали">
-        {readers?.read_by_users?.length ? (
-          readers.read_by_users.map((u) => (
-            <View key={u.id} style={[styles.readerRow, { borderBottomColor: c.border }]}>
-              <Ionicons name="checkmark-done" size={18} color={c.accent} />
-              <Text style={{ color: c.text, fontSize: 16 }}>{u.name}</Text>
-            </View>
-          ))
-        ) : (
-          <Text style={{ color: c.textMuted, paddingVertical: 12 }}>Пока никто не прочитал</Text>
-        )}
-      </Sheet>
     </SafeAreaView>
   );
 }
@@ -1589,12 +1645,9 @@ const styles = StyleSheet.create({
   reactBtn: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   reactMore: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginLeft: 4 },
   readerItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 10 },
-  readerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   panel: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  toBottomAt: { position: 'absolute', right: 12, bottom: 12 },
   toBottom: {
-    position: 'absolute',
-    right: 12,
-    bottom: 12,
     width: 44,
     height: 44,
     borderRadius: 22,
@@ -1603,6 +1656,4 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   toBottomBadge: { position: 'absolute', top: -6, right: -4, minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
-  quick: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6, marginBottom: 8 },
-  quickBtn: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
 });
